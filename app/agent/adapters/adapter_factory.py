@@ -10,7 +10,10 @@ Usage::
 from __future__ import annotations
 
 import importlib
-from typing import Any, Dict
+from typing import TYPE_CHECKING, Any, Dict
+
+if TYPE_CHECKING:
+    from app.agent.adapters.base_adapter import AgentAdapter
 
 # Registry mapping framework name (lowercase) to fully-qualified class path.
 _ADAPTER_REGISTRY: Dict[str, str] = {

@@ -7,7 +7,7 @@ can run against any supported framework through a uniform interface.
 """
 
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 
 class AgentAdapter(ABC):

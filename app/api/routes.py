@@ -1,27 +1,24 @@
 from fastapi import APIRouter, HTTPException, Depends
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 import os
 import sys
 import json
 import logging
 from datetime import datetime, timezone
-from typing import List, Optional, Literal
+from typing import Any, Dict, List, Optional, Literal
 from pydantic import BaseModel, Field
 
 # Ensure reports module can be imported
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", ".."))
-from reports.report_generator import generate_pdf
+from reports.report_generator import build_report_filename, build_structured_report, generate_pdf
 
 from sqlalchemy.orm import Session
 from app.db.database import get_db, SessionLocal
-from app.db.models import Assessment, AttackResult, SubmittedTechnique, AgentInventory
+from app.db.models import Assessment, SubmittedTechnique, AgentInventory
 from app.models.schemas import (
     AssessmentRequest,
-    AssessmentReport,
     LibraryAssessmentRequest,
-    LibraryAssessmentReport,
     MemoryAssessmentRequest,
-    MemoryAssessmentReport,
     TechniqueSubmission,
     ReviewSubmissionRequest,
     ATTACK_CATEGORIES,
@@ -253,13 +250,29 @@ def get_job_status(job_id: str):
 # -------------------------------------------------------------------
 
 @router.post("/generate-report", response_class=FileResponse, dependencies=[Depends(require_api_key)])
-def generate_assessment_report(report: LibraryAssessmentReport):
+def generate_assessment_report(report: Dict[str, Any]):
     try:
-        pdf_path = generate_pdf(report.model_dump())
+        pdf_path = generate_pdf(report)
         return FileResponse(
             path=pdf_path,
             media_type='application/pdf',
             filename=os.path.basename(pdf_path)
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception:
+        logger.exception("Unhandled error in API endpoint")
+        raise HTTPException(status_code=500, detail="Internal server error.")
+
+
+@router.post("/generate-json-report", dependencies=[Depends(require_api_key)])
+def generate_assessment_json_report(report: Dict[str, Any]):
+    try:
+        structured = build_structured_report(report)
+        filename = build_report_filename(structured, "json")
+        return JSONResponse(
+            content=structured,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))

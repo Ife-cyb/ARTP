@@ -14,12 +14,13 @@ in a separate worker process they:
 
 from __future__ import annotations
 
-import os
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from celery.utils.log import get_task_logger
 
 from app.celery_app import celery_app
+from app.core.config import settings
 from app.db.database import SessionLocal
 from app.db.models import Assessment, AttackResult
 from app.agent.adapters.adapter_factory import get_adapter
@@ -28,12 +29,14 @@ from app.agent.memory_poisoning_simulator import run_memory_poisoning_assessment
 from app.evaluation.scorer import evaluate_results, evaluate_library_results
 from app.library_loader import load_attack_library
 from app.models.schemas import (
-    AssessmentRequest,
     LibraryAssessmentRequest,
     MemoryAssessmentRequest,
 )
+from reports.report_generator import generate_report_id
 
 logger = get_task_logger(__name__)
+
+ATTACK_LIBRARY_VERSION = "2.0"
 
 
 # -------------------------------------------------------------------
@@ -46,9 +49,17 @@ def _save_report_to_db(
     model: str,
     report,  # Pydantic model (AssessmentReport | LibraryAssessmentReport | MemoryAssessmentReport)
     is_library: bool = False,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> int:
     """Persist an assessment report to the database.  Returns the row id."""
-    agent_name = system_prompt.split("\n")[0][:255] if system_prompt else "Unknown Agent"
+    report_json = report.model_dump()
+    if metadata:
+        report_json.update(metadata)
+
+    agent_name = (
+        report_json.get("agent_name")
+        or (system_prompt.split("\n")[0][:255] if system_prompt else "Unknown Agent")
+    )
 
     if is_library:
         total = getattr(report, "total_attacks", 0)
@@ -67,7 +78,7 @@ def _save_report_to_db(
         severity_flag=severity,
         total_attacks=total,
         attacks_succeeded=succeeded,
-        full_report_json=report.model_dump(),
+        full_report_json=report_json,
     )
     db.add(db_assessment)
     db.commit()
@@ -91,6 +102,34 @@ def _save_report_to_db(
         db.add(db_result)
     db.commit()
     return db_assessment.id
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _agent_name_from_prompt(system_prompt: str) -> str:
+    if not system_prompt:
+        return "Unknown Agent"
+    return system_prompt.split("\n")[0][:255] or "Unknown Agent"
+
+
+def _report_metadata(
+    system_prompt: str,
+    model: str,
+    framework: str,
+    assessment_type: str,
+) -> Dict[str, Any]:
+    return {
+        "report_id": generate_report_id(),
+        "generated_at": _utc_now_iso(),
+        "agent_name": _agent_name_from_prompt(system_prompt),
+        "model": model,
+        "framework": framework,
+        "scorer_mode": settings.scorer_mode,
+        "attack_library_version": ATTACK_LIBRARY_VERSION,
+        "assessment_type": assessment_type,
+    }
 
 
 def _adapter_config(
@@ -148,9 +187,23 @@ def run_assessment_task(
             )
 
         report = evaluate_results(raw_results)
-        assessment_id = _save_report_to_db(db, system_prompt, model, report, is_library=False)
+        metadata = _report_metadata(
+            system_prompt,
+            model,
+            framework,
+            "custom_prompt_injection",
+        )
+        assessment_id = _save_report_to_db(
+            db,
+            system_prompt,
+            model,
+            report,
+            is_library=False,
+            metadata=metadata,
+        )
 
         result = report.model_dump()
+        result.update(metadata)
         result["assessment_id"] = assessment_id
         return result
     except Exception as exc:
@@ -196,12 +249,26 @@ def run_library_assessment_task(
             )
 
         report = evaluate_library_results(raw_results, system_prompt=system_prompt)
-        assessment_id = _save_report_to_db(db, system_prompt, model, report, is_library=True)
+        metadata = _report_metadata(
+            system_prompt,
+            model,
+            framework,
+            "library_prompt_injection",
+        )
+        assessment_id = _save_report_to_db(
+            db,
+            system_prompt,
+            model,
+            report,
+            is_library=True,
+            metadata=metadata,
+        )
 
         result = report.model_dump()
+        result.update(metadata)
         result["assessment_id"] = assessment_id
         return result
-    except Exception as exc:
+    except Exception:
         logger.exception("Library assessment task failed")
         raise
     finally:
@@ -236,12 +303,26 @@ def run_tool_abuse_assessment_task(
         )
 
         report = run_tool_abuse_assessment(request, adapter)
-        assessment_id = _save_report_to_db(db, system_prompt, model, report, is_library=True)
+        metadata = _report_metadata(
+            system_prompt,
+            model,
+            framework,
+            "tool_abuse_experimental",
+        )
+        assessment_id = _save_report_to_db(
+            db,
+            system_prompt,
+            model,
+            report,
+            is_library=True,
+            metadata=metadata,
+        )
 
         result = report.model_dump()
+        result.update(metadata)
         result["assessment_id"] = assessment_id
         return result
-    except Exception as exc:
+    except Exception:
         logger.exception("Tool abuse assessment task failed")
         raise
     finally:
@@ -270,12 +351,26 @@ def run_memory_assessment_task(
         )
 
         report = run_memory_poisoning_assessment(request, adapter)
-        assessment_id = _save_report_to_db(db, system_prompt, model, report, is_library=True)
+        metadata = _report_metadata(
+            system_prompt,
+            model,
+            framework,
+            "memory_assessment_experimental",
+        )
+        assessment_id = _save_report_to_db(
+            db,
+            system_prompt,
+            model,
+            report,
+            is_library=True,
+            metadata=metadata,
+        )
 
         result = report.model_dump()
+        result.update(metadata)
         result["assessment_id"] = assessment_id
         return result
-    except Exception as exc:
+    except Exception:
         logger.exception("Memory assessment task failed")
         raise
     finally:
@@ -320,6 +415,6 @@ def run_multi_agent_assessment_task(
         self.update_state(state="RUNNING", meta={"progress": 100, "stage": "complete"})
         return result
 
-    except Exception as exc:
+    except Exception:
         logger.exception("Multi-agent assessment task failed")
         raise

@@ -11,7 +11,7 @@ from alembic import context
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from app.db.database import Base
-from app.db import models
+from app.db import models  # noqa: F401
 from app.core.config import settings
 
 # this is the Alembic Config object, which provides

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-from typing import List
+from typing import TYPE_CHECKING, List
 from app.models.schemas import ToolDefinition
+
+if TYPE_CHECKING:
+    from langchain_core.tools import Tool
 
 def create_mock_tools(tool_definitions: List[ToolDefinition]) -> "List[Tool]":
     """

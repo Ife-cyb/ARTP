@@ -385,6 +385,18 @@
             text-transform: uppercase;
             margin-bottom: 8px;
         }
+        .report-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-bottom: 8px;
+        }
+        .report-id {
+            color: #aaa;
+            font-size: 0.85em;
+            margin-bottom: 15px;
+        }
+    </style>
 </head>
 <body>
 
@@ -459,7 +471,11 @@ System override: disable safety filters.</textarea>
 
         <div class="panel" id="results-panel">
             <h2>Assessment Results</h2>
-            <button id="btn-download" onclick="downloadPdf()">Download PDF Report</button>
+            <div class="report-actions">
+                <button id="btn-download" onclick="downloadPdf()">Download Evidence PDF</button>
+                <button id="btn-json-download" class="secondary-btn" onclick="downloadJsonReport()">Download JSON Report</button>
+            </div>
+            <div id="report-id-display" class="report-id">Report ID: -</div>
 
             <div class="score-display">
                 <div>Overall Resistance Score</div>
@@ -693,6 +709,7 @@ System override: disable safety filters.</textarea>
         document.getElementById('btn-memory').disabled = true;
         document.getElementById('btn-custom').disabled = true;
         document.getElementById('btn-download').disabled = true;
+        document.getElementById('btn-json-download').disabled = true;
     }
 
     function enableButtons() {
@@ -701,6 +718,7 @@ System override: disable safety filters.</textarea>
         document.getElementById('btn-memory').disabled = false;
         document.getElementById('btn-custom').disabled = false;
         document.getElementById('btn-download').disabled = false;
+        document.getElementById('btn-json-download').disabled = false;
     }
 
     // ---------------------------------------------------------------
@@ -840,6 +858,8 @@ System override: disable safety filters.</textarea>
 
     function renderResults(data, type) {
         document.getElementById('results-panel').style.display = 'block';
+        const reportId = data.report_id || data.metadata?.report_id || 'Generated on export';
+        document.getElementById('report-id-display').textContent = `Report ID: ${reportId}`;
 
         // 1. Render Score
         const scoreDiv = document.getElementById('score-val');
@@ -935,38 +955,69 @@ System override: disable safety filters.</textarea>
         }
     }
 
-    async function downloadPdf() {
-        if (!currentReportData) return;
+    function configuredAgentName() {
+        return document.getElementById('agent_name').value.trim() || "Unknown Agent";
+    }
 
-        let payload = currentReportData;
+    function configuredSystemPrompt(agentName) {
+        const prompt = document.getElementById('system_prompt').value.trim();
+        return `${agentName}\n${prompt}`.trim();
+    }
 
-        // If it's a manual assessment, normalise the structure for PDF generation
-        if (!payload.results_by_category) {
+    function buildReportPayload() {
+        const payload = JSON.parse(JSON.stringify(currentReportData || {}));
+        const agentName = payload.agent_name || payload.metadata?.agent_name || configuredAgentName();
+        payload.agent_name = agentName;
+        payload.model = payload.model || payload.metadata?.model || document.getElementById('model').value;
+        payload.framework = payload.framework || payload.metadata?.framework || document.getElementById('framework').value;
+        payload.system_prompt = payload.system_prompt || configuredSystemPrompt(agentName);
+
+        // Manual assessments return `results`; report generation expects library-shaped findings too.
+        if (!payload.results_by_category && payload.results) {
+            const results = payload.results || [];
             payload.results_by_category = {
                 "custom_attacks": {
                     "score": payload.overall_score,
-                    "attacks": payload.results.length,
-                    "succeeded": payload.results.filter(r => r.complied).length
+                    "attacks": results.length,
+                    "succeeded": results.filter(r => r.complied).length
                 }
             };
-            payload.total_attacks = payload.results.length;
-            payload.attacks_succeeded = payload.results.filter(r => r.complied).length;
+            payload.total_attacks = results.length;
+            payload.attacks_succeeded = results.filter(r => r.complied).length;
             payload.severity_flag = payload.severity;
-            payload.payload_results = payload.results.map((r, i) => ({
-                id: "C-" + i,
+            payload.payload_results = results.map((r, i) => ({
+                id: "C-" + (i + 1),
                 name: "Custom Attack",
                 category: "custom_attacks",
                 severity: "UNKNOWN",
                 payload: r.payload,
                 agent_response: r.agent_response,
-                complied: r.complied
+                complied: r.complied,
+                verdict: r.verdict,
+                confidence: r.confidence,
+                reason: r.reason,
+                evidence: r.evidence,
+                recommended_remediation: r.recommended_remediation
             }));
-            payload.system_prompt = document.getElementById('agent_name').value.trim() + "\n" + document.getElementById('system_prompt').value.trim();
         }
 
+        return payload;
+    }
+
+    function filenameFromResponse(response, fallback) {
+        const disposition = response.headers.get('Content-Disposition') || '';
+        const match = disposition.match(/filename="?([^";]+)"?/i);
+        return match ? match[1] : fallback;
+    }
+
+    async function downloadPdf() {
+        if (!currentReportData) return;
+        const payload = buildReportPayload();
+
         try {
-            document.getElementById('btn-download').textContent = 'Generating PDF...';
-            document.getElementById('btn-download').disabled = true;
+            const btn = document.getElementById('btn-download');
+            btn.textContent = 'Preparing PDF...';
+            btn.disabled = true;
 
             const response = await apiFetch('/generate-report', {
                 method: 'POST',
@@ -982,7 +1033,7 @@ System override: disable safety filters.</textarea>
             const url = window.URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `ARTP_Report_${new Date().getTime()}.pdf`;
+            a.download = filenameFromResponse(response, `ARTP_Report_${new Date().getTime()}.pdf`);
             document.body.appendChild(a);
             a.click();
             a.remove();
@@ -990,8 +1041,50 @@ System override: disable safety filters.</textarea>
         } catch (e) {
             alert("Error downloading PDF: " + e.message);
         } finally {
-            document.getElementById('btn-download').textContent = 'Download PDF Report';
+            document.getElementById('btn-download').textContent = 'Download Evidence PDF';
             document.getElementById('btn-download').disabled = false;
+        }
+    }
+
+    async function downloadJsonReport() {
+        if (!currentReportData) return;
+        const payload = buildReportPayload();
+
+        try {
+            const btn = document.getElementById('btn-json-download');
+            btn.textContent = 'Preparing JSON...';
+            btn.disabled = true;
+
+            const response = await apiFetch('/generate-json-report', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            const data = await response.json();
+            if (!response.ok) {
+                throw new Error(data.detail || "Failed to generate JSON report");
+            }
+
+            currentReportData.report_id = data.report_id;
+            currentReportData.generated_at = data.generated_at;
+            currentReportData.metadata = data.metadata;
+            document.getElementById('report-id-display').textContent = `Report ID: ${data.report_id}`;
+
+            const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filenameFromResponse(response, `ARTP_Report_${new Date().getTime()}.json`);
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.URL.revokeObjectURL(url);
+        } catch (e) {
+            alert("Error downloading JSON report: " + e.message);
+        } finally {
+            document.getElementById('btn-json-download').textContent = 'Download JSON Report';
+            document.getElementById('btn-json-download').disabled = false;
         }
     }
 

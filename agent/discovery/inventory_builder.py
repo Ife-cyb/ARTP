@@ -8,8 +8,7 @@ frontend display.
 
 from __future__ import annotations
 
-import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 from datetime import datetime, timezone
 
 from agent.discovery.permission_analyzer import PermissionAnalyzer

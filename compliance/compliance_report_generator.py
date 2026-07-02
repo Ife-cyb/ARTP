@@ -25,7 +25,7 @@ from reportlab.platypus import (
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib import colors
 from reportlab.lib.units import inch
-from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+from reportlab.lib.enums import TA_CENTER
 
 
 # ---------------------------------------------------------------------------
@@ -743,14 +743,6 @@ def generate_compliance_pdf(
                 if r["id"] == gap["id"]:
                     full_req = r
                     break
-
-            status_color = _COLOR_TEXT_FAIL if gap["status"] == _STATUS_FAIL else _COLOR_TEXT_PARTIAL
-            status_para = Paragraph(
-                gap["status"],
-                ParagraphStyle("GapStatus", parent=styles["Normal"],
-                               textColor=status_color, fontName="Helvetica-Bold",
-                               fontSize=9, leading=11),
-            )
 
             story.append(Paragraph(
                 f"{gap['id']} — {gap['title']}",

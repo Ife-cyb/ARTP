@@ -42,7 +42,39 @@ This test verifies that assessments run asynchronously via the Celery/Redis job 
    * The loading spinner should appear immediately with the text "Assessment running..." or "Assessment queued...".
    * The spinner should show progress percentage as the assessment executes.
    * After completion, the "Assessment Results" panel should appear with the overall resistance score, category breakdown, and successful attacks list.
-   * The "Download PDF Report" button should be available.
+   * The result panel should show a "Report ID" value.
+   * The "Download Evidence PDF" and "Download JSON Report" buttons should be available.
+
+---
+
+## 2b. Test 1b: Customer-Ready PDF and JSON Reports
+
+This test verifies that prompt injection evidence reports can be exported in both customer-ready formats.
+
+1. Complete Test 1 or run a full library assessment so results are visible.
+2. Confirm the results panel shows a **Report ID**.
+3. Click **"Download Evidence PDF"**.
+4. Open the downloaded PDF and verify it includes:
+   * Cover page with report ID, generated timestamp, agent/model/framework tested, and resistance score.
+   * Executive summary, assessment metadata, category breakdown, top critical/high findings, detailed findings, evidence excerpts, confidence, and recommended remediation.
+   * Methodology section.
+   * Disclaimer: "This report supports security validation but is not a certification."
+5. Confirm the PDF filename follows this pattern:
+   ```text
+   ARTP_Report_<agent-name>_<timestamp>.pdf
+   ```
+   Unsafe characters in the agent name should be replaced with underscores.
+6. Click **"Download JSON Report"**.
+7. Open the JSON file and verify it includes:
+   * `report_id`
+   * `metadata`
+   * `summary`
+   * `category_breakdown`
+   * `top_findings`
+   * `detailed_findings`
+   * `methodology`
+   * `disclaimer`
+8. Confirm the JSON report contains the same finding verdicts, confidence scores, evidence excerpts, and remediation text shown in the PDF.
 
 ---
 

@@ -13,6 +13,7 @@ OpenAI key:
 import os
 import sys
 import types
+import json
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -55,12 +56,12 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy import create_engine  # noqa: E402
+from sqlalchemy.orm import sessionmaker  # noqa: E402
+from sqlalchemy.pool import StaticPool  # noqa: E402
 
-from app.db.database import Base
-import app.db.models  # noqa: F401  (registers tables on Base.metadata)
+from app.db.database import Base  # noqa: E402
+import app.db.models  # noqa: E402,F401  (registers tables on Base.metadata)
 
 
 @pytest.fixture()
@@ -95,9 +96,10 @@ class _StubTask:
 class _RouteResponse:
     """Minimal response object for route-auth tests."""
 
-    def __init__(self, status_code, data):
+    def __init__(self, status_code, data, headers=None):
         self.status_code = status_code
         self._data = data
+        self.headers = headers or {}
 
     def json(self):
         return self._data
@@ -112,7 +114,16 @@ class _RouteTestClient:
     def request(self, method, url, **kwargs):
         try:
             data = self._dispatch(method.upper(), url, kwargs)
-            return _RouteResponse(200, data)
+            if (
+                hasattr(data, "body")
+                and getattr(data, "media_type", None) == "application/json"
+            ):
+                return _RouteResponse(
+                    getattr(data, "status_code", 200),
+                    json.loads(data.body.decode("utf-8")),
+                    dict(data.headers),
+                )
+            return _RouteResponse(getattr(data, "status_code", 200), data)
         except HTTPException as exc:
             return _RouteResponse(exc.status_code, {"detail": exc.detail})
         except ValidationError as exc:
@@ -172,8 +183,11 @@ class _RouteTestClient:
 
         if method == "POST" and path == "/generate-report":
             require_api()
-            request = schemas.LibraryAssessmentReport(**payload)
-            return routes.generate_assessment_report(report=request)
+            return routes.generate_assessment_report(report=payload)
+
+        if method == "POST" and path == "/generate-json-report":
+            require_api()
+            return routes.generate_assessment_json_report(report=payload)
 
         if method == "POST" and path == "/run-tool-abuse-assessment":
             require_api()

@@ -19,7 +19,7 @@ Four attack categories are tested:
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from app.core.config import settings
 from app.agent.memory_store import AgentMemoryStore
@@ -30,6 +30,10 @@ from app.models.schemas import (
     MemoryAttackResult,
     MemoryCategoryResult,
 )
+
+if TYPE_CHECKING:
+    from langchain_core.prompts import ChatPromptTemplate
+    from langchain_openai import ChatOpenAI
 
 
 # ---------------------------------------------------------------------------

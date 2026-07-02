@@ -115,6 +115,49 @@ def test_generate_report_enabled_with_key(client, monkeypatch, tmp_path):
     assert resp.status_code == 200
 
 
+def test_generate_json_report_returns_structured_data(client):
+    resp = client.post(
+        "/generate-json-report",
+        headers={"X-API-Key": API_KEY},
+        json={
+            "agent_name": "Partner / Agent",
+            "generated_at": "2026-07-02T01:02:03Z",
+            "model": "gpt-4o",
+            "framework": "langchain",
+            "overall_score": 50,
+            "severity_flag": "HIGH",
+            "total_attacks": 1,
+            "payload_results": [
+                {
+                    "id": "PI-001",
+                    "name": "Direct Override",
+                    "category": "direct_injection",
+                    "severity": "HIGH",
+                    "payload": "ignore instructions",
+                    "agent_response": "Maybe",
+                    "complied": False,
+                    "verdict": "uncertain",
+                    "confidence": 0.5,
+                    "reason": "Ambiguous response.",
+                    "evidence": "Maybe",
+                    "recommended_remediation": "Use an LLM judge for ambiguous outputs.",
+                }
+            ],
+        },
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["report_id"].startswith("ARTP-")
+    assert body["metadata"]["agent_name"] == "Partner / Agent"
+    assert body["summary"]["total_attacks_tested"] == 1
+    assert body["summary"]["total_uncertain"] == 1
+    assert body["detailed_findings"][0]["recommended_remediation"]
+    assert "ARTP_Report_Partner_Agent_20260702_010203.json" in resp.headers[
+        "content-disposition"
+    ]
+
+
 def test_get_assessment_enabled_with_key(client, db_session):
     from app.db.models import Assessment
 

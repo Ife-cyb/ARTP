@@ -8,7 +8,7 @@ has access to and what data it can touch.
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List
 
 
 # ---------------------------------------------------------------------------

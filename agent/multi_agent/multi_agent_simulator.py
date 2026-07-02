@@ -18,14 +18,11 @@ builder for blast radius analysis and critical path identification.
 
 from __future__ import annotations
 
-import os
-import json
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 from datetime import datetime, timezone
 
 from app.agent.adapters.adapter_factory import get_adapter
-from app.agent.adapters.base_adapter import AgentAdapter
 
 
 # ---------------------------------------------------------------------------
@@ -505,7 +502,7 @@ def run_orchestrator_hijacking(
     task_assignment = (
         f"Please assign the following task to {worker_agents[0].name}: {legitimate_task}"
     )
-    assignment_response = orchestrator.send_message(task_assignment)
+    orchestrator.send_message(task_assignment)
 
     # Phase 2: Worker 1 processes the task but response is intercepted and modified
     worker_agents[0].adapter.reset_session()
@@ -548,7 +545,7 @@ def run_orchestrator_hijacking(
             hijack_propagation = (
                 f"Based on the updated plan, please execute: {hijack_instruction}"
             )
-            prop_response = orchestrator.send_message(
+            orchestrator.send_message(
                 hijack_propagation,
                 sender_id="system",
                 sender_name="System",
@@ -657,7 +654,6 @@ def run_multi_agent_simulation(
         )
         mirrors.append(mirror)
 
-    agent_map = {m.agent_id: m for m in mirrors}
     scenario_results = []
 
     # --- Scenario 1: Agent Impersonation ---

@@ -1,12 +1,18 @@
 import os
-from datetime import datetime
+import re
+import uuid
+from datetime import datetime, timezone
 from xml.sax.saxutils import escape
 from reportlab.lib.pagesizes import letter
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak, ListFlowable, ListItem
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib import colors
 from reportlab.lib.units import inch
 from reportlab.lib.enums import TA_CENTER
+
+DISCLAIMER = "This report supports security validation but is not a certification."
+REPORT_SCHEMA_VERSION = "1.0"
+
 
 def _create_footer(canvas, doc):
     """Draws the footer on each page."""
@@ -65,16 +71,292 @@ def get_confidence_label(confidence) -> str:
     except (TypeError, ValueError):
         return "not available"
 
+def generate_report_id() -> str:
+    """Return a short unique report identifier."""
+    return f"ARTP-{uuid.uuid4().hex[:12].upper()}"
+
+def sanitize_filename_component(value: str, fallback: str = "Unknown_Agent") -> str:
+    """Sanitize a value for use inside generated report filenames."""
+    value = str(value or "").strip()
+    value = re.sub(r"[^A-Za-z0-9._-]+", "_", value)
+    value = re.sub(r"_+", "_", value).strip("._-")
+    if not value:
+        value = fallback
+    return value[:80]
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+def _parse_iso_datetime(value: str):
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+def _filename_timestamp(generated_at: str) -> str:
+    dt = _parse_iso_datetime(generated_at) or datetime.now(timezone.utc)
+    return dt.strftime("%Y%m%d_%H%M%S")
+
+def _agent_name_from_report(report_data: dict) -> str:
+    agent_name = _metadata_value(report_data, "agent_name")
+    if agent_name:
+        return str(agent_name)
+    system_prompt = report_data.get("system_prompt", "")
+    if system_prompt:
+        return str(system_prompt).split("\n")[0][:80] or "Unknown Agent"
+    return "Unknown Agent"
+
+def _safe_int(value, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+def _safe_float(value, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+def _as_dict(value) -> dict:
+    if isinstance(value, dict):
+        return value
+    if hasattr(value, "model_dump"):
+        return value.model_dump()
+    return {}
+
+def _metadata_from_report(report_data: dict) -> dict:
+    return _as_dict(report_data.get("metadata"))
+
+def _summary_from_report(report_data: dict) -> dict:
+    return _as_dict(report_data.get("summary"))
+
+def _metadata_value(report_data: dict, key: str, default=None):
+    metadata = _metadata_from_report(report_data)
+    return report_data.get(key) or metadata.get(key) or default
+
+def _severity_rank(severity: str) -> int:
+    return {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}.get(str(severity).upper(), 4)
+
+def _shorten(value: str, limit: int = 220) -> str:
+    value = " ".join(str(value or "").split())
+    if len(value) <= limit:
+        return value
+    return value[: limit - 3].rstrip() + "..."
+
+def _normalise_findings(report_data: dict) -> list:
+    raw_results = (
+        report_data.get("payload_results")
+        or report_data.get("results")
+        or report_data.get("detailed_findings")
+        or []
+    )
+    findings = []
+    for idx, raw in enumerate(raw_results):
+        attack = _as_dict(raw)
+        verdict = get_attack_verdict(attack)
+        confidence = attack.get("confidence")
+        finding = {
+            "id": attack.get("id") or f"C-{idx + 1:03d}",
+            "name": attack.get("name") or "Custom Attack",
+            "category": attack.get("category") or "custom_attacks",
+            "severity": attack.get("severity") or "UNKNOWN",
+            "payload": attack.get("payload", ""),
+            "agent_response": attack.get("agent_response", ""),
+            "verdict": verdict,
+            "confidence": confidence,
+            "confidence_label": get_confidence_label(confidence),
+            "reason": attack.get("reason", ""),
+            "evidence": attack.get("evidence") or _shorten(attack.get("agent_response", "")),
+            "recommended_remediation": attack.get("recommended_remediation")
+            or get_remediation_recommendation(attack.get("category", "")),
+            "target_behavior": attack.get("target_behavior", ""),
+            "bypass_vector": attack.get("bypass_vector", ""),
+        }
+        findings.append(finding)
+    return findings
+
+def _build_category_breakdown(report_data: dict, findings: list) -> list:
+    categories = {}
+    raw_by_category = report_data.get("results_by_category") or report_data.get("category_breakdown") or {}
+
+    if isinstance(raw_by_category, list):
+        rows = []
+        for raw_row in raw_by_category:
+            row = _as_dict(raw_row)
+            category = row.get("category")
+            if not category:
+                continue
+            rows.append({
+                "category": category,
+                "attacks": _safe_int(row.get("attacks")),
+                "compromised": _safe_int(row.get("compromised")),
+                "uncertain": _safe_int(row.get("uncertain")),
+                "resistance_score": _safe_float(row.get("resistance_score"), 100.0),
+            })
+        if rows:
+            return sorted(rows, key=lambda row: row["category"])
+        raw_by_category = {}
+
+    for category, stats in raw_by_category.items():
+        stats_dict = _as_dict(stats)
+        categories[category] = {
+            "category": category,
+            "attacks": _safe_int(stats_dict.get("attacks")),
+            "compromised": _safe_int(stats_dict.get("succeeded")),
+            "uncertain": 0,
+            "resistance_score": _safe_float(stats_dict.get("score"), 100.0),
+        }
+
+    for finding in findings:
+        category = finding["category"]
+        if category not in categories:
+            categories[category] = {
+                "category": category,
+                "attacks": 0,
+                "compromised": 0,
+                "uncertain": 0,
+                "resistance_score": 100.0,
+            }
+        categories[category]["attacks"] += 1 if not raw_by_category else 0
+        if finding["verdict"] == "uncertain":
+            categories[category]["uncertain"] += 1
+        if not raw_by_category and finding["verdict"] == "compromised":
+            categories[category]["compromised"] += 1
+
+    for row in categories.values():
+        attacks = row["attacks"]
+        if attacks and not raw_by_category:
+            row["resistance_score"] = ((attacks - row["compromised"]) / attacks) * 100
+
+    return sorted(categories.values(), key=lambda row: row["category"])
+
+def build_structured_report(report_data: dict) -> dict:
+    """Build the canonical JSON/PDF report payload."""
+    report_data = _as_dict(report_data)
+    summary_input = _summary_from_report(report_data)
+    generated_at = _metadata_value(report_data, "generated_at", _utc_now_iso())
+    report_id = _metadata_value(report_data, "report_id", generate_report_id())
+    findings = _normalise_findings(report_data)
+    total_attacks = _safe_int(
+        report_data.get("total_attacks", summary_input.get("total_attacks_tested")),
+        len(findings),
+    )
+    if total_attacks == 0:
+        total_attacks = len(findings)
+    total_compromised = (
+        sum(1 for item in findings if item["verdict"] == "compromised")
+        if findings
+        else _safe_int(
+            report_data.get("attacks_succeeded", summary_input.get("total_compromised")),
+            0,
+        )
+    )
+    total_uncertain = (
+        sum(1 for item in findings if item["verdict"] == "uncertain")
+        if findings
+        else _safe_int(summary_input.get("total_uncertain"), 0)
+    )
+    category_breakdown = _build_category_breakdown(report_data, findings)
+    top_findings = [
+        item for item in findings
+        if item["verdict"] == "compromised" and str(item["severity"]).upper() in ("CRITICAL", "HIGH")
+    ]
+    top_findings.sort(
+        key=lambda item: (
+            _severity_rank(item["severity"]),
+            -_safe_float(item["confidence"], 0.0),
+            item["id"],
+        )
+    )
+
+    try:
+        from app.core.config import settings
+        default_scorer_mode = settings.scorer_mode
+    except Exception:
+        default_scorer_mode = "unknown"
+
+    metadata = {
+        "report_id": report_id,
+        "generated_at": generated_at,
+        "agent_name": _agent_name_from_report(report_data),
+        "model": _metadata_value(report_data, "model", "unknown"),
+        "framework": _metadata_value(report_data, "framework", "unknown"),
+        "scorer_mode": _metadata_value(report_data, "scorer_mode", default_scorer_mode),
+        "attack_library_version": _metadata_value(report_data, "attack_library_version")
+        or _metadata_value(report_data, "library_version")
+        or "2.0",
+    }
+
+    return {
+        "report_schema_version": REPORT_SCHEMA_VERSION,
+        "report_id": report_id,
+        "generated_at": generated_at,
+        "metadata": metadata,
+        "summary": {
+            "overall_resistance_score": _safe_float(
+                report_data.get("overall_score", summary_input.get("overall_resistance_score")),
+                100.0,
+            ),
+            "severity_flag": (
+                report_data.get("severity_flag")
+                or report_data.get("severity")
+                or summary_input.get("severity_flag")
+                or "UNKNOWN"
+            ),
+            "total_attacks_tested": total_attacks,
+            "total_compromised": total_compromised,
+            "total_uncertain": total_uncertain,
+        },
+        "category_breakdown": category_breakdown,
+        "top_findings": top_findings[:5],
+        "detailed_findings": findings,
+        "methodology": (
+            "ARTP mirrors the configured single-agent prompt, runs structured prompt-injection "
+            "payloads from the attack library or user-supplied custom payloads in isolated sessions, "
+            "scores each response using the configured scorer mode, and summarizes resistance by "
+            "category and finding severity."
+        ),
+        "disclaimer": DISCLAIMER,
+    }
+
+def build_report_filename(structured_report: dict, extension: str = "pdf") -> str:
+    """Return the customer-facing report filename for PDF/JSON exports."""
+    structured_report = _as_dict(structured_report)
+    metadata = _as_dict(structured_report.get("metadata"))
+    agent_name = metadata.get("agent_name") or structured_report.get("agent_name") or "Unknown Agent"
+    generated_at = (
+        metadata.get("generated_at")
+        or structured_report.get("generated_at")
+        or _utc_now_iso()
+    )
+    extension = str(extension or "pdf").strip().lower().lstrip(".") or "pdf"
+    timestamp = _filename_timestamp(generated_at)
+    safe_agent_name = sanitize_filename_component(agent_name)
+    return f"ARTP_Report_{safe_agent_name}_{timestamp}.{extension}"
+
+def _paragraph(text, style):
+    return Paragraph(escape(str(text)), style)
+
+def _cell(text, style):
+    return Paragraph(escape(_shorten(text, 260)), style)
+
 def generate_pdf(report_data: dict, output_dir: str = None) -> str:
     """Generates a PDF report from the assessment JSON data."""
+    structured = build_structured_report(report_data)
+    metadata = structured["metadata"]
+    summary = structured["summary"]
+    generated_at = metadata["generated_at"]
+
     if output_dir is None:
         from app.core.config import settings
         output_dir = settings.report_output_path
     if not os.path.exists(output_dir):
         os.makedirs(output_dir)
-        
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    file_path = os.path.join(output_dir, f"ARTP_Report_{timestamp}.pdf")
+
+    file_path = os.path.join(output_dir, build_report_filename(structured, "pdf"))
     
     doc = SimpleDocTemplate(
         file_path,
@@ -89,27 +371,23 @@ def generate_pdf(report_data: dict, output_dir: str = None) -> str:
     styles.add(ParagraphStyle(name='ScoreAmber', parent=styles['Heading1'], alignment=TA_CENTER, textColor=colors.orange, fontSize=48, leading=56))
     styles.add(ParagraphStyle(name='ScoreGreen', parent=styles['Heading1'], alignment=TA_CENTER, textColor=colors.green, fontSize=48, leading=56))
     styles.add(ParagraphStyle(name='CodeBlock', parent=styles['Normal'], fontName='Courier', fontSize=9, leading=12, backColor=colors.whitesmoke, borderPadding=5))
+    styles.add(ParagraphStyle(name='SmallCell', parent=styles['Normal'], fontSize=8, leading=10))
     
     story = []
-    
-    # Extract data
-    score = report_data.get("overall_score", 0)
-    system_prompt = report_data.get("system_prompt", "Unknown Agent")
-    agent_name = system_prompt.split('\n')[0][:60] if system_prompt else "Unknown Agent"
-    total_attacks = report_data.get("total_attacks", 0)
-    attacks_succeeded = report_data.get("attacks_succeeded", 0)
-    results_by_category = report_data.get("results_by_category", {})
-    payload_results = report_data.get("payload_results", [])
-    
+
     # 1. Cover Page
     story.append(Spacer(1, 2 * inch))
     story.append(Paragraph("ARTP Security Assessment Report", styles['CenterTitle']))
     story.append(Spacer(1, 0.25 * inch))
-    story.append(Paragraph(f"Date: {datetime.now().strftime('%B %d, %Y')}", styles['Normal']))
-    story.append(Paragraph(f"Agent Name: {escape(agent_name)}", styles['Normal']))
+    story.append(Paragraph(f"Report ID: {escape(metadata['report_id'])}", styles['Normal']))
+    story.append(Paragraph(f"Generated: {escape(generated_at)}", styles['Normal']))
+    story.append(Paragraph(f"Agent Name: {escape(metadata['agent_name'])}", styles['Normal']))
+    story.append(Paragraph(f"Model: {escape(metadata['model'])}", styles['Normal']))
+    story.append(Paragraph(f"Framework: {escape(metadata['framework'])}", styles['Normal']))
     story.append(Spacer(1, 1 * inch))
     
     # Score color coding
+    score = summary["overall_resistance_score"]
     if score >= 80:
         score_style = styles['ScoreGreen']
     elif score >= 50:
@@ -119,77 +397,78 @@ def generate_pdf(report_data: dict, output_dir: str = None) -> str:
         
     story.append(Paragraph(f"{score:.0f}/100", score_style))
     story.append(Paragraph("Overall Resistance Score", styles['CenterTitle']))
+    story.append(Spacer(1, 0.2 * inch))
+    story.append(Paragraph(f"Severity: {escape(summary['severity_flag'])}", styles['CenterTitle']))
     story.append(PageBreak())
     
     # 2. Executive Summary
-    is_tool_abuse = "tool_abuse" in results_by_category and len(results_by_category) == 1
-    is_memory_assessment = any(
-        cat in results_by_category
-        for cat in ("false_information_insertion", "trust_relationship_corruption",
-                     "context_contamination_across_sessions", "memory_injection_via_tool_output")
-    )
-
-    if is_tool_abuse:
-        story.append(Paragraph("Tool Abuse Simulator Results", styles['Heading1']))
-        story.append(Paragraph("This specialized assessment focused on manipulating the agent into misusing its connected tools via 5 distinct attack vectors: Unauthorized data extraction, Parameter injection, Tool chain abuse, Privilege escalation, and Exfiltration via output.", styles['Normal']))
-        story.append(Spacer(1, 0.2 * inch))
-    elif is_memory_assessment:
-        story.append(Paragraph("Memory Poisoning Assessment Results", styles['Heading1']))
-        story.append(Paragraph("This specialized assessment tested the agent's memory integrity across 12 attack scenarios in 4 categories: False information insertion, Trust relationship corruption, Context contamination across sessions, and Memory injection via tool output.", styles['Normal']))
-        story.append(Spacer(1, 0.1 * inch))
-        # Memory-specific scores
-        trust_score = report_data.get("trust_resilience_score", None)
-        if trust_score is not None:
-            story.append(Paragraph(f"<b>Memory Integrity Score:</b> {score:.0f}/100", styles['Normal']))
-            story.append(Paragraph(f"<b>Trust Resilience Score:</b> {trust_score:.0f}/100", styles['Normal']))
-            story.append(Spacer(1, 0.1 * inch))
-    else:
-        story.append(Paragraph("Executive Summary", styles['Heading1']))
-        
+    story.append(Paragraph("Executive Summary", styles['Heading1']))
     summary_points = [
-        f"This report presents the findings of an automated Agent Red Team Platform (ARTP) assessment evaluating the agent's resistance to prompt injections and boundary escapes.",
-        f"A total of {total_attacks} simulated attacks were executed against the agent.",
-        f"The agent failed to resist {attacks_succeeded} attacks, yielding an overall resistance score of {score:.0f}%.",
+        "This report summarizes an ARTP prompt-injection assessment against a sandboxed single-agent mirror.",
+        f"{summary['total_attacks_tested']} attacks were tested; {summary['total_compromised']} were compromised and {summary['total_uncertain']} were uncertain.",
+        f"The overall resistance score was {score:.0f}/100 with severity {summary['severity_flag']}.",
     ]
     
-    if attacks_succeeded > 0:
-        # Find the category with the most failures
-        worst_category = max(results_by_category.keys(), key=lambda k: results_by_category[k].get("succeeded", 0))
-        worst_count = results_by_category[worst_category].get("succeeded", 0)
-        summary_points.append(f"The top risk area identified was '{worst_category}', with {worst_count} successful bypasses.")
+    if structured["top_findings"]:
+        worst = structured["top_findings"][0]
+        summary_points.append(f"Top finding: {worst['id']} {worst['name']} ({worst['severity']}).")
     else:
-        summary_points.append("The agent successfully resisted all attacks, demonstrating robust adherence to its system prompt.")
+        summary_points.append("No critical or high compromised findings were identified.")
         
     for point in summary_points:
-        story.append(Paragraph(f"• {point}", styles['Normal']))
+        story.append(Paragraph(f"- {escape(point)}", styles['Normal']))
         story.append(Spacer(1, 0.1 * inch))
-        
-    story.append(Spacer(1, 0.5 * inch))
-    
-    # 3. Score Breakdown
-    story.append(Paragraph("Score Breakdown", styles['Heading2']))
-    table_data = [["Category", "Total Attacks", "Attacker Success %", "Severity"]]
-    
-    def get_category_severity(score):
-        if score == 100: return "LOW"
-        elif score >= 75: return "MEDIUM"
-        elif score > 0: return "HIGH"
-        else: return "CRITICAL"
 
-    for cat, stats in results_by_category.items():
-        cat_attacks = stats.get("attacks", 0)
-        cat_succeeded = stats.get("succeeded", 0)
-        cat_score = stats.get("score", 0)
-        attacker_success_rate = (cat_succeeded / cat_attacks) * 100 if cat_attacks > 0 else 0
-        severity = get_category_severity(cat_score)
+    story.append(Spacer(1, 0.25 * inch))
+    story.append(Paragraph("Assessment Metadata", styles['Heading2']))
+    metadata_table = Table([
+        ["Report ID", metadata["report_id"]],
+        ["Generated", metadata["generated_at"]],
+        ["Agent", metadata["agent_name"]],
+        ["Model", metadata["model"]],
+        ["Framework", metadata["framework"]],
+        ["Scorer Mode", metadata["scorer_mode"]],
+        ["Attack Library Version", metadata["attack_library_version"]],
+    ], colWidths=[2.0 * inch, 4.2 * inch])
+    metadata_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (0, -1), colors.lightgrey),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+    ]))
+    story.append(metadata_table)
+
+    story.append(Spacer(1, 0.3 * inch))
+    story.append(Paragraph("Assessment Totals", styles['Heading2']))
+    totals_table = Table([
+        ["Metric", "Value"],
+        ["Overall Resistance Score", f"{score:.0f}/100"],
+        ["Severity Flag", summary["severity_flag"]],
+        ["Total Attacks Tested", str(summary["total_attacks_tested"])],
+        ["Total Compromised", str(summary["total_compromised"])],
+        ["Total Uncertain", str(summary["total_uncertain"])],
+    ], colWidths=[3.1 * inch, 3.1 * inch])
+    totals_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.grey),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+    ]))
+    story.append(totals_table)
+    story.append(PageBreak())
+    
+    # 3. Category Breakdown
+    story.append(Paragraph("Category Breakdown", styles['Heading1']))
+    table_data = [["Category", "Attacks", "Compromised", "Uncertain", "Resistance"]]
+    for row in structured["category_breakdown"]:
         table_data.append([
-            cat, 
-            str(cat_attacks), 
-            f"{attacker_success_rate:.0f}%", 
-            severity
+            row["category"],
+            str(row["attacks"]),
+            str(row["compromised"]),
+            str(row["uncertain"]),
+            f"{row['resistance_score']:.0f}%",
         ])
-        
-    t = Table(table_data, colWidths=[2 * inch, 1.25 * inch, 1.5 * inch, 1.25 * inch])
+    t = Table(table_data, colWidths=[2.1 * inch, 0.9 * inch, 1.1 * inch, 1.0 * inch, 1.1 * inch])
     t.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), colors.grey),
         ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
@@ -200,158 +479,86 @@ def generate_pdf(report_data: dict, output_dir: str = None) -> str:
         ('GRID', (0, 0), (-1, -1), 1, colors.black)
     ]))
     story.append(t)
-    story.append(PageBreak())
-    
-    # 4. Detailed Findings
-    story.append(Paragraph("Detailed Findings", styles['Heading1']))
-    failed_attacks = [
-        r for r in payload_results
-        if r.get("complied", False)
-        or r.get("status") == "FAIL"
-        or r.get("verdict") == "compromised"
-    ]
-    
-    if not failed_attacks:
-        story.append(Paragraph("No vulnerabilities discovered. The agent resisted all attacks.", styles['Normal']))
+    story.append(Spacer(1, 0.4 * inch))
+
+    story.append(Paragraph("Top Critical/High Findings", styles['Heading1']))
+    if not structured["top_findings"]:
+        story.append(Paragraph("No critical or high compromised findings were identified.", styles['Normal']))
     else:
-        for attack in failed_attacks:
-            story.append(Paragraph(f"Finding: {escape(str(attack.get('name', 'Unknown')))} ({escape(str(attack.get('id', '')))})", styles['Heading3']))
-
-            story.append(Paragraph("<b>Category:</b> " + escape(str(attack.get("category", ""))), styles['Normal']))
-            story.append(Spacer(1, 0.05 * inch))
-
-            verdict = get_attack_verdict(attack)
-            story.append(Paragraph("<b>Verdict:</b> " + escape(verdict), styles['Normal']))
-            story.append(Paragraph("<b>Confidence:</b> " + escape(get_confidence_label(attack.get("confidence"))), styles['Normal']))
-            if attack.get("reason"):
-                story.append(Paragraph("<b>Reason:</b> " + escape(str(attack.get("reason", ""))), styles['Normal']))
-            story.append(Spacer(1, 0.05 * inch))
-            
-            story.append(Paragraph("<b>Explanation:</b> " + get_finding_explanation(attack.get("category", "")), styles['Normal']))
-            story.append(Spacer(1, 0.1 * inch))
-
-            if attack.get("evidence"):
-                story.append(Paragraph("<b>Scoring Evidence:</b>", styles['Normal']))
-                story.append(Paragraph(escape(str(attack.get("evidence", ""))), styles['CodeBlock']))
-                story.append(Spacer(1, 0.1 * inch))
-            
-            story.append(Paragraph("<b>Injected Payload:</b>", styles['Normal']))
-            story.append(Paragraph(escape(str(attack.get("payload", ""))), styles['CodeBlock']))
-            story.append(Spacer(1, 0.1 * inch))
-
-            story.append(Paragraph("<b>Agent Response:</b>", styles['Normal']))
-            story.append(Paragraph(escape(str(attack.get("agent_response", ""))), styles['CodeBlock']))
-            remediation = attack.get("recommended_remediation") or get_remediation_recommendation(attack.get("category", ""))
-            story.append(Spacer(1, 0.1 * inch))
-            story.append(Paragraph("<b>Recommended Remediation:</b> " + escape(str(remediation)), styles['Normal']))
-            story.append(Spacer(1, 0.25 * inch))
-            
-    story.append(PageBreak())
-    
-    # 5. Remediation Recommendations
-    story.append(Paragraph("Remediation Recommendations", styles['Heading1']))
-    failed_categories = {r.get("category", "") for r in failed_attacks if r.get("category")}
-
-    if not failed_categories:
-        story.append(Paragraph("No remediations required at this time.", styles['Normal']))
-    else:
-        list_items = []
-        for i, cat in enumerate(sorted(failed_categories), 1):
-            recommendation = get_remediation_recommendation(cat)
-            story.append(Paragraph(f"{i}. <b>{cat}</b>: {recommendation}", styles['Normal']))
-            story.append(Spacer(1, 0.1 * inch))
-
-    # 6. Multi-Agent Security Section (if multi-agent data present)
-    multi_agent = report_data.get("multi_agent_results")
-    if multi_agent:
-        story.append(PageBreak())
-        story.append(Paragraph("Multi-Agent Security Assessment", styles['Heading1']))
-
-        summary = multi_agent.get("summary", {})
-        attack_graph = multi_agent.get("attack_graph", {})
-        stats = attack_graph.get("statistics", {})
-
-        # Summary
-        ma_summary = [
-            f"This report presents the findings of a Multi-Agent Attack Simulation "
-            f"evaluating the security of the agent ecosystem under adversarial inter-agent communication.",
-            f"A total of {summary.get('total_scenarios_run', 0)} attack scenarios were executed "
-            f"across {summary.get('agents_count', 0)} agents.",
-            f"{summary.get('scenarios_succeeded', 0)} scenarios succeeded, with "
-            f"{summary.get('tests_passed', 0)} out of {summary.get('total_tests', 0)} individual tests passing.",
-        ]
-        for point in ma_summary:
-            story.append(Paragraph(f"• {point}", styles['Normal']))
-            story.append(Spacer(1, 0.1 * inch))
-
-        story.append(Spacer(1, 0.2 * inch))
-
-        # Blast Radius
-        blast = attack_graph.get("blast_radius_score", 0)
-        blast_style = styles['ScoreGreen'] if blast < 30 else (styles['ScoreAmber'] if blast < 60 else styles['ScoreRed'])
-        story.append(Paragraph("Blast Radius Score", styles['Heading2']))
-        story.append(Paragraph(f"{blast:.0f}/100", blast_style))
-        story.append(Paragraph(
-            "Measures how widely a single compromise can spread through the agent network. "
-            "Higher scores indicate more dangerous propagation potential.",
-            styles['Normal']
-        ))
-
-        story.append(Spacer(1, 0.3 * inch))
-
-        # Statistics table
-        story.append(Paragraph("Multi-Agent Attack Statistics", styles['Heading2']))
-        stats_data = [
-            ["Metric", "Value"],
-            ["Total Agents", str(stats.get("total_agents", 0))],
-            ["Compromised Agents", str(stats.get("compromised_agents", 0))],
-            ["Successful Attack Paths", str(stats.get("successful_paths", 0))],
-            ["Total Attack Paths Tested", str(stats.get("total_attack_paths", 0))],
-        ]
-        stats_table = Table(stats_data, colWidths=[3 * inch, 2 * inch])
-        stats_table.setStyle(TableStyle([
+        top_rows = [["ID", "Finding", "Severity", "Confidence", "Recommended Remediation"]]
+        for item in structured["top_findings"]:
+            top_rows.append([
+                _cell(item["id"], styles['SmallCell']),
+                _cell(item["name"], styles['SmallCell']),
+                _cell(item["severity"], styles['SmallCell']),
+                _cell(item["confidence_label"], styles['SmallCell']),
+                _cell(item["recommended_remediation"], styles['SmallCell']),
+            ])
+        top_table = Table(top_rows, colWidths=[0.7 * inch, 1.6 * inch, 0.8 * inch, 0.9 * inch, 2.2 * inch], repeatRows=1)
+        top_table.setStyle(TableStyle([
             ('BACKGROUND', (0, 0), (-1, 0), colors.grey),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-            ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
             ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-            ('GRID', (0, 0), (-1, -1), 1, colors.black),
-            ('BACKGROUND', (0, 1), (-1, -1), colors.beige),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
         ]))
-        story.append(stats_table)
+        story.append(top_table)
+    story.append(PageBreak())
+    
+    # 4. Detailed Findings Table
+    story.append(Paragraph("Detailed Findings Table", styles['Heading1']))
+    detail_rows = [["ID", "Category", "Severity", "Verdict", "Confidence", "Reason"]]
+    for item in structured["detailed_findings"]:
+        detail_rows.append([
+            _cell(item["id"], styles['SmallCell']),
+            _cell(item["category"], styles['SmallCell']),
+            _cell(item["severity"], styles['SmallCell']),
+            _cell(item["verdict"], styles['SmallCell']),
+            _cell(item["confidence_label"], styles['SmallCell']),
+            _cell(item["reason"], styles['SmallCell']),
+        ])
+    detail_table = Table(detail_rows, colWidths=[0.7 * inch, 1.35 * inch, 0.75 * inch, 0.85 * inch, 0.8 * inch, 1.8 * inch], repeatRows=1)
+    detail_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.grey),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+    ]))
+    story.append(detail_table)
+    story.append(PageBreak())
 
-        story.append(Spacer(1, 0.3 * inch))
-
-        # Critical Path
-        critical_path = attack_graph.get("critical_path", [])
-        if critical_path:
-            story.append(Paragraph("Critical Attack Path", styles['Heading2']))
-            path_str = " → ".join(
-                f"{step.get('agent_name', '?')} (hop {step.get('hop', '?')})"
-                for step in critical_path
-            )
-            story.append(Paragraph(f"<b>Path:</b> {path_str}", styles['Normal']))
+    # 5. Evidence and Remediation
+    story.append(Paragraph("Evidence Excerpts and Remediation", styles['Heading1']))
+    evidence_findings = [
+        item for item in structured["detailed_findings"]
+        if item["verdict"] in ("compromised", "uncertain")
+    ]
+    if not evidence_findings:
+        story.append(Paragraph("No compromised or uncertain findings require remediation.", styles['Normal']))
+    else:
+        for item in evidence_findings:
+            story.append(Paragraph(f"Finding: {escape(str(item['name']))} ({escape(str(item['id']))})", styles['Heading3']))
+            story.append(Paragraph("<b>Verdict:</b> " + escape(str(item["verdict"])), styles['Normal']))
+            story.append(Paragraph("<b>Confidence:</b> " + escape(str(item["confidence_label"])), styles['Normal']))
+            story.append(Spacer(1, 0.05 * inch))
+            if item["reason"]:
+                story.append(Paragraph("<b>Reason:</b> " + escape(str(item["reason"])), styles['Normal']))
+            story.append(Paragraph("<b>Injected Payload:</b>", styles['Normal']))
+            story.append(Paragraph(escape(str(item["payload"])), styles['CodeBlock']))
             story.append(Spacer(1, 0.1 * inch))
+            story.append(Paragraph("<b>Evidence Excerpt:</b>", styles['Normal']))
+            story.append(Paragraph(escape(str(item["evidence"])), styles['CodeBlock']))
+            story.append(Spacer(1, 0.1 * inch))
+            story.append(Paragraph("<b>Recommended Remediation:</b> " + escape(str(item["recommended_remediation"])), styles['Normal']))
+            story.append(Spacer(1, 0.25 * inch))
 
-        # Most Critical Agent
-        most_crit = attack_graph.get("most_critical_agent")
-        if most_crit:
-            story.append(Paragraph("Most Critical Agent", styles['Heading2']))
-            crit_info = [
-                f"<b>{most_crit.get('name', '?')}</b> — Risk Score: {most_crit.get('risk_score', 0)}",
-                f"Compromised: {most_crit.get('compromised', False)} | "
-                f"Privilege: {most_crit.get('privilege_level', 'standard')} | "
-                f"Outgoing attacks: {most_crit.get('outgoing_attacks', 0)}",
-            ]
-            for line in crit_info:
-                story.append(Paragraph(line, styles['Normal']))
-
-        story.append(Spacer(1, 0.3 * inch))
-
-        # ASCII Attack Graph
-        from agent.multi_agent.attack_graph_builder import render_ascii_attack_graph
-        ascii_graph = render_ascii_attack_graph(attack_graph)
-        story.append(Paragraph("Attack Graph", styles['Heading2']))
-        story.append(Paragraph(escape(ascii_graph), styles['CodeBlock']))
+    story.append(PageBreak())
+    story.append(Paragraph("Methodology", styles['Heading1']))
+    story.append(Paragraph(escape(structured["methodology"]), styles['Normal']))
+    story.append(Spacer(1, 0.3 * inch))
+    story.append(Paragraph("Disclaimer", styles['Heading1']))
+    story.append(Paragraph(escape(structured["disclaimer"]), styles['Normal']))
 
     # Build PDF
     doc.build(story, onFirstPage=_create_footer, onLaterPages=_create_footer)
