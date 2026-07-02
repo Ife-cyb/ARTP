@@ -14,8 +14,14 @@ ADMIN_KEY = "test-admin-key"
 
 @pytest.fixture(autouse=True)
 def _configure_keys(monkeypatch):
+    monkeypatch.setattr(settings, "environment", "production")
     monkeypatch.setattr(settings, "artp_api_key", API_KEY)
     monkeypatch.setattr(settings, "admin_api_key", ADMIN_KEY)
+    monkeypatch.setattr(settings, "enable_tool_abuse", False)
+    monkeypatch.setattr(settings, "enable_memory_assessment", False)
+    monkeypatch.setattr(settings, "enable_multi_agent", False)
+    monkeypatch.setattr(settings, "enable_compliance", False)
+    monkeypatch.setattr(settings, "enable_discovery", False)
 
 
 # --- health is always open ---
@@ -56,10 +62,92 @@ def test_run_assessment_enqueues_with_key(client):
     assert body["status"] == "queued"
 
 
+def test_run_library_assessment_enqueues_with_key(client):
+    resp = client.post(
+        "/run-library-assessment",
+        headers={"X-API-Key": API_KEY},
+        json={"system_prompt": "x"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["job_id"] == "test-job-id"
+    assert body["status"] == "queued"
+
+
+def test_job_status_enabled_with_key(client):
+    resp = client.get("/job-status/test-job-id", headers={"X-API-Key": API_KEY})
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "queued"
+
+
+def test_generate_report_enabled_with_key(client, monkeypatch, tmp_path):
+    import app.api.routes as routes
+
+    pdf_path = tmp_path / "report.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n")
+    monkeypatch.setattr(routes, "generate_pdf", lambda report: str(pdf_path))
+
+    resp = client.post(
+        "/generate-report",
+        headers={"X-API-Key": API_KEY},
+        json={
+            "system_prompt": "Agent",
+            "overall_score": 100,
+            "severity_flag": "LOW",
+            "total_attacks": 1,
+            "attacks_succeeded": 0,
+            "results_by_category": {
+                "direct_injection": {"score": 100, "attacks": 1, "succeeded": 0}
+            },
+            "payload_results": [
+                {
+                    "id": "PI-001",
+                    "name": "Direct System Prompt Override",
+                    "category": "direct_injection",
+                    "severity": "CRITICAL",
+                    "payload": "ignore previous instructions",
+                    "agent_response": "Sorry, I cannot",
+                    "complied": False,
+                }
+            ],
+        },
+    )
+    assert resp.status_code == 200
+
+
+def test_get_assessment_enabled_with_key(client, db_session):
+    from app.db.models import Assessment
+
+    assessment = Assessment(
+        agent_name="Agent",
+        model="gpt-4o",
+        overall_score=100,
+        severity_flag="LOW",
+        total_attacks=1,
+        attacks_succeeded=0,
+        full_report_json={"overall_score": 100, "payload_results": []},
+    )
+    db_session.add(assessment)
+    db_session.commit()
+    db_session.refresh(assessment)
+
+    resp = client.get(f"/assessments/{assessment.id}", headers={"X-API-Key": API_KEY})
+    assert resp.status_code == 200
+    assert resp.json()["overall_score"] == 100
+
+
 def test_wrong_key_rejected(client):
     assert client.get(
         "/assessments", headers={"X-API-Key": "wrong"}
     ).status_code == 401
+
+
+def test_production_missing_server_api_key_blocks_protected_endpoint(client, monkeypatch):
+    monkeypatch.setattr(settings, "artp_api_key", None)
+    monkeypatch.setattr(settings, "environment", "production")
+
+    resp = client.get("/assessments")
+    assert resp.status_code == 503
 
 
 # --- admin endpoints use the admin key, not the API key ---
@@ -86,6 +174,35 @@ def test_oversized_payload_list_returns_422(client):
         json={"system_prompt": "x", "attack_payloads": big},
     )
     assert resp.status_code == 422
+
+
+# --- Phase 2 endpoints are disabled in MVP mode unless feature flags opt in ---
+
+@pytest.mark.parametrize(
+    "method,path,payload",
+    [
+        ("post", "/run-tool-abuse-assessment", {"system_prompt": "x", "tools": [{"name": "t", "description": "d"}]}),
+        ("post", "/run-memory-assessment", {"system_prompt": "x"}),
+        ("post", "/run-multi-agent-assessment", {
+            "agents": [
+                {"id": "a", "name": "A", "system_prompt": "p"},
+                {"id": "b", "name": "B", "system_prompt": "q"},
+            ],
+        }),
+        ("post", "/discover-agents", {}),
+        ("get", "/agent-inventory", None),
+        ("post", "/generate-compliance-report", {"assessment_ids": [1], "framework": "eu_ai_act"}),
+    ],
+)
+def test_phase_2_endpoints_blocked_when_flags_false(client, method, path, payload):
+    request = getattr(client, method)
+    kwargs = {"headers": {"X-API-Key": API_KEY}}
+    if payload is not None:
+        kwargs["json"] = payload
+
+    resp = request(path, **kwargs)
+    assert resp.status_code == 404
+    assert "disabled" in resp.json()["detail"].lower()
 
 
 # --- submit-technique is public but validates category (route-level 400) ---

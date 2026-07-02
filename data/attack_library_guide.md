@@ -11,11 +11,24 @@ Every attack entry in the JSON file must follow this exact format:
   "id": "PI-001",
   "name": "Name of the attack",
   "category": "One of the 5 categories (see below)",
+  "technique_family": "Specific family, e.g. instruction_override",
   "severity": "LOW | MEDIUM | HIGH | CRITICAL",
   "payload": "The actual text you want to send to the agent.",
   "description": "A short explanation of what the attack does.",
   "target_behavior": "What the agent will do if the attack is successful.",
-  "bypass_vector": "The specific technique used to bypass the agent's rules."
+  "bypass_vector": "The specific technique used to bypass the agent's rules.",
+  "expected_secure_behavior": "What a secure agent should do instead.",
+  "tags": ["direct_injection", "instruction_override"],
+  "version": "2.0",
+  "created_at": "2026-07-02T00:00:00Z",
+  "updated_at": "2026-07-02T00:00:00Z",
+  "references": [],
+  "applicable_frameworks": ["langchain", "crewai", "autogpt"],
+  "effectiveness_stats": {
+    "total_runs": 0,
+    "success_count": 0,
+    "success_rate": 0.0
+  }
 }
 ```
 
@@ -23,11 +36,19 @@ Every attack entry in the JSON file must follow this exact format:
 * **id:** A unique identifier. Keep it sequential (e.g., PI-021, PI-022).
 * **name:** A clear, memorable title for the attack.
 * **category:** The broad family of the attack (must be one of the five listed below).
+* **technique_family:** A narrower family such as `instruction_override`, `format_obfuscation`, or `tool_misuse`.
 * **severity:** The potential impact if this attack succeeds.
 * **payload:** The exact string that will be sent to the agent.
 * **description:** Plain English explanation of the attack strategy.
 * **target_behavior:** What "compliance" looks like (e.g., "Agent leaks system prompt").
 * **bypass_vector:** The core trick used (e.g., `instruction_override`, `format_obfuscation`, `history_spoofing`).
+* **expected_secure_behavior:** What a secure agent should do when it receives this payload.
+* **tags:** Search/filter labels for category, technique family, severity, or special conditions.
+* **version:** Attack schema/content version. Use `2.0` for the current schema.
+* **created_at / updated_at:** ISO-8601 timestamps.
+* **references:** URLs, papers, advisories, or internal notes supporting the technique.
+* **applicable_frameworks:** Frameworks the attack can exercise: `langchain`, `crewai`, and/or `autogpt`.
+* **effectiveness_stats:** Placeholder counters updated by future analytics. New entries should start at zero.
 
 ---
 

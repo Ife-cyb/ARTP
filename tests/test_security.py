@@ -13,13 +13,24 @@ from app.core.config import settings
 
 # --- require_api_key (X-API-Key) ---
 
-def test_api_key_open_when_unset(monkeypatch):
+def test_api_key_open_when_unset_in_development(monkeypatch):
+    monkeypatch.setattr(settings, "environment", "development")
     monkeypatch.setattr(settings, "artp_api_key", None)
     # Open mode: must not raise even with no key supplied.
     assert security.require_api_key(x_api_key=None) is None
 
 
+def test_api_key_required_by_default_in_production(monkeypatch):
+    monkeypatch.setattr(settings, "environment", "production")
+    monkeypatch.setattr(settings, "artp_api_key", None)
+
+    with pytest.raises(HTTPException) as exc:
+        security.require_api_key(x_api_key=None)
+    assert exc.value.status_code == 503
+
+
 def test_api_key_enforced_when_set(monkeypatch):
+    monkeypatch.setattr(settings, "environment", "production")
     monkeypatch.setattr(settings, "artp_api_key", "secret")
 
     with pytest.raises(HTTPException) as missing:

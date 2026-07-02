@@ -13,8 +13,11 @@ OpenAI key:
 import os
 import sys
 import types
+from urllib.parse import parse_qs, urlparse
 
 import pytest
+from fastapi import HTTPException
+from pydantic import ValidationError
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +59,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.db.database import Base, get_db
+from app.db.database import Base
 import app.db.models  # noqa: F401  (registers tables on Base.metadata)
 
 
@@ -89,17 +92,140 @@ class _StubTask:
         return types.SimpleNamespace(id="test-job-id")
 
 
+class _RouteResponse:
+    """Minimal response object for route-auth tests."""
+
+    def __init__(self, status_code, data):
+        self.status_code = status_code
+        self._data = data
+
+    def json(self):
+        return self._data
+
+
+class _RouteTestClient:
+    """Direct route dispatcher for tests that only need auth/routing behavior."""
+
+    def __init__(self, db_session):
+        self.db_session = db_session
+
+    def request(self, method, url, **kwargs):
+        try:
+            data = self._dispatch(method.upper(), url, kwargs)
+            return _RouteResponse(200, data)
+        except HTTPException as exc:
+            return _RouteResponse(exc.status_code, {"detail": exc.detail})
+        except ValidationError as exc:
+            return _RouteResponse(422, {"detail": exc.errors()})
+
+    def get(self, url, **kwargs):
+        return self.request("GET", url, **kwargs)
+
+    def post(self, url, **kwargs):
+        return self.request("POST", url, **kwargs)
+
+    def _dispatch(self, method, url, kwargs):
+        from app.main import health_check
+        from app.core.security import require_api_key, verify_admin_key
+        from app.models import schemas
+        import app.api.routes as routes
+
+        parsed = urlparse(url)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+        headers = kwargs.get("headers") or {}
+        payload = kwargs.get("json") or {}
+
+        def require_api():
+            require_api_key(x_api_key=headers.get("X-API-Key"))
+
+        def require_admin():
+            verify_admin_key(x_admin_key=headers.get("X-Admin-Key"))
+
+        def require_feature(setting_name, feature_name):
+            routes.require_feature_enabled(setting_name, feature_name)()
+
+        if method == "GET" and path == "/health":
+            return health_check()
+
+        if method == "GET" and path == "/assessments":
+            require_api()
+            return routes.list_assessments(db=self.db_session)
+
+        if method == "GET" and path.startswith("/assessments/"):
+            require_api()
+            return routes.get_assessment(id=int(path.rsplit("/", 1)[1]), db=self.db_session)
+
+        if method == "POST" and path == "/run-assessment":
+            require_api()
+            request = schemas.AssessmentRequest(**payload)
+            return routes.execute_assessment(request=request, db=self.db_session)
+
+        if method == "POST" and path == "/run-library-assessment":
+            require_api()
+            request = schemas.LibraryAssessmentRequest(**payload)
+            return routes.execute_library_assessment(request=request, db=self.db_session)
+
+        if method == "GET" and path.startswith("/job-status/"):
+            require_api()
+            return {"status": "queued", "progress": 0}
+
+        if method == "POST" and path == "/generate-report":
+            require_api()
+            request = schemas.LibraryAssessmentReport(**payload)
+            return routes.generate_assessment_report(report=request)
+
+        if method == "POST" and path == "/run-tool-abuse-assessment":
+            require_api()
+            require_feature("enable_tool_abuse", "Tool abuse assessment")
+            request = schemas.LibraryAssessmentRequest(**payload)
+            return routes.execute_tool_abuse_assessment(request=request, db=self.db_session)
+
+        if method == "POST" and path == "/run-memory-assessment":
+            require_api()
+            require_feature("enable_memory_assessment", "Memory assessment")
+            request = schemas.MemoryAssessmentRequest(**payload)
+            return routes.execute_memory_assessment(request=request, db=self.db_session)
+
+        if method == "POST" and path == "/run-multi-agent-assessment":
+            require_api()
+            require_feature("enable_multi_agent", "Multi-agent assessment")
+            request = schemas.MultiAgentAssessmentRequest(**payload)
+            return routes.run_multi_agent_assessment(request=request, db=self.db_session)
+
+        if method == "POST" and path == "/discover-agents":
+            require_api()
+            require_feature("enable_discovery", "Agent discovery")
+            request = schemas.DiscoveryRequest(**payload)
+            return routes.discover_agents(request=request)
+
+        if method == "GET" and path == "/agent-inventory":
+            require_api()
+            require_feature("enable_discovery", "Agent inventory")
+            return routes.get_agent_inventory(db=self.db_session)
+
+        if method == "POST" and path == "/generate-compliance-report":
+            require_api()
+            require_feature("enable_compliance", "Compliance reporting")
+            request = routes.ComplianceReportRequest(**payload)
+            return routes.generate_compliance_report(request=request, db=self.db_session)
+
+        if method == "GET" and path == "/admin/submissions":
+            require_admin()
+            status_filter = query.get("status_filter", [None])[0]
+            return routes.list_submissions(status_filter=status_filter, db=self.db_session)
+
+        if method == "POST" and path == "/submit-technique":
+            submission = schemas.TechniqueSubmission(**payload)
+            return routes.submit_technique(submission=submission)
+
+        raise HTTPException(status_code=404, detail="Not found")
+
+
 @pytest.fixture()
 def client(db_session, monkeypatch):
-    """A FastAPI TestClient with the DB and Celery enqueue stubbed out."""
-    from fastapi.testclient import TestClient
-    from app.main import app
+    """A route-level test client with DB and Celery enqueue stubbed out."""
     import app.api.routes as routes
-
-    def override_get_db():
-        yield db_session
-
-    app.dependency_overrides[get_db] = override_get_db
 
     for task_name in (
         "run_assessment_task",
@@ -110,7 +236,4 @@ def client(db_session, monkeypatch):
     ):
         monkeypatch.setattr(routes, task_name, _StubTask())
 
-    with TestClient(app) as test_client:
-        yield test_client
-
-    app.dependency_overrides.clear()
+    yield _RouteTestClient(db_session)

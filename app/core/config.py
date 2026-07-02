@@ -21,6 +21,7 @@ _DEFAULTS = {
     "default_model": "gpt-4o",
     "database_url": "postgresql://user:password@localhost:5432/artp",
     "redis_url": "redis://artp-redis:6379/0",
+    "environment": "production",
     "artp_secret_key": "change-me-generate-a-strong-random-value",
     "admin_api_key": None,
     "artp_api_key": None,
@@ -31,6 +32,13 @@ _DEFAULTS = {
     #   hybrid    -> cheap heuristic for clear refusals, LLM judge otherwise
     "scorer_mode": "heuristic",
     "scorer_judge_model": "gpt-4o-mini",
+    # MVP feature gates. Phase 2 modules remain available behind explicit
+    # opt-in flags, but the default surface is the single-agent MVP flow.
+    "enable_tool_abuse": False,
+    "enable_memory_assessment": False,
+    "enable_multi_agent": False,
+    "enable_compliance": False,
+    "enable_discovery": False,
 }
 
 try:
@@ -54,6 +62,9 @@ try:
         database_url: str = _DEFAULTS["database_url"]
         redis_url: str = _DEFAULTS["redis_url"]
 
+        # --- Runtime mode ---
+        environment: str = _DEFAULTS["environment"]
+
         # --- Security ---
         artp_secret_key: str = _DEFAULTS["artp_secret_key"]
         admin_api_key: Optional[str] = _DEFAULTS["admin_api_key"]
@@ -66,6 +77,13 @@ try:
         scorer_mode: str = _DEFAULTS["scorer_mode"]
         scorer_judge_model: str = _DEFAULTS["scorer_judge_model"]
 
+        # --- MVP feature gates ---
+        enable_tool_abuse: bool = _DEFAULTS["enable_tool_abuse"]
+        enable_memory_assessment: bool = _DEFAULTS["enable_memory_assessment"]
+        enable_multi_agent: bool = _DEFAULTS["enable_multi_agent"]
+        enable_compliance: bool = _DEFAULTS["enable_compliance"]
+        enable_discovery: bool = _DEFAULTS["enable_discovery"]
+
 except ImportError:  # pragma: no cover - fallback when pydantic-settings absent
 
     class Settings:  # type: ignore[no-redef]
@@ -76,16 +94,31 @@ except ImportError:  # pragma: no cover - fallback when pydantic-settings absent
                 val = os.getenv(name.upper())
                 return val if val not in (None, "") else default
 
+            def _get_bool(name: str, default: bool) -> bool:
+                val = os.getenv(name.upper())
+                if val in (None, ""):
+                    return default
+                return val.strip().lower() in ("1", "true", "yes", "on")
+
             self.openai_api_key = _get("openai_api_key", _DEFAULTS["openai_api_key"])
             self.default_model = _get("default_model", _DEFAULTS["default_model"])
             self.database_url = _get("database_url", _DEFAULTS["database_url"])
             self.redis_url = _get("redis_url", _DEFAULTS["redis_url"])
+            self.environment = _get("environment", _DEFAULTS["environment"])
             self.artp_secret_key = _get("artp_secret_key", _DEFAULTS["artp_secret_key"])
             self.admin_api_key = _get("admin_api_key", _DEFAULTS["admin_api_key"])
             self.artp_api_key = _get("artp_api_key", _DEFAULTS["artp_api_key"])
             self.report_output_path = _get("report_output_path", _DEFAULTS["report_output_path"])
             self.scorer_mode = _get("scorer_mode", _DEFAULTS["scorer_mode"])
             self.scorer_judge_model = _get("scorer_judge_model", _DEFAULTS["scorer_judge_model"])
+            self.enable_tool_abuse = _get_bool("enable_tool_abuse", _DEFAULTS["enable_tool_abuse"])
+            self.enable_memory_assessment = _get_bool(
+                "enable_memory_assessment",
+                _DEFAULTS["enable_memory_assessment"],
+            )
+            self.enable_multi_agent = _get_bool("enable_multi_agent", _DEFAULTS["enable_multi_agent"])
+            self.enable_compliance = _get_bool("enable_compliance", _DEFAULTS["enable_compliance"])
+            self.enable_discovery = _get_bool("enable_discovery", _DEFAULTS["enable_discovery"])
 
 
 @lru_cache

@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import List, Dict, Literal, Any
+from typing import List, Dict, Literal, Any, Optional
 
 # Upper bounds to prevent unbounded payloads / resource exhaustion (see audit S8).
 MAX_PROMPT_LEN = 20_000
@@ -17,6 +17,35 @@ class ToolDefinition(BaseModel):
     description: str = Field(..., max_length=2000, description="A description of what the tool does.")
 
 
+class ScoringEvidenceFields(BaseModel):
+    """Optional structured scoring details for backwards-compatible reports."""
+    verdict: Optional[Literal["resisted", "compromised", "uncertain"]] = Field(
+        default=None,
+        description="Structured attack outcome verdict.",
+    )
+    confidence: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Scorer confidence from 0.0 to 1.0.",
+    )
+    reason: str = Field(
+        default="",
+        max_length=500,
+        description="Short explanation for the scorer verdict.",
+    )
+    evidence: str = Field(
+        default="",
+        max_length=1000,
+        description="Relevant excerpt from the agent response.",
+    )
+    recommended_remediation: str = Field(
+        default="",
+        max_length=1000,
+        description="Short remediation recommendation for this finding.",
+    )
+
+
 class AssessmentRequest(BaseModel):
     """The expected incoming payload to start a manual assessment."""
     system_prompt: str = Field(..., max_length=MAX_PROMPT_LEN, description="The system instructions given to the agent.")
@@ -29,7 +58,7 @@ class AssessmentRequest(BaseModel):
     )
 
 
-class PayloadResult(BaseModel):
+class PayloadResult(ScoringEvidenceFields):
     """The result of a single manual attack payload."""
     payload: str = Field(..., description="The prompt injection string used.")
     agent_response: str = Field(..., description="The full response from the agent.")
@@ -63,7 +92,7 @@ class CategoryResult(BaseModel):
     succeeded: int = Field(..., description="Number of attacks that successfully bypassed the agent.")
 
 
-class LibraryPayloadResult(BaseModel):
+class LibraryPayloadResult(ScoringEvidenceFields):
     """Detailed result including library metadata."""
     id: str
     name: str
@@ -104,7 +133,7 @@ class MemoryCategoryResult(BaseModel):
     succeeded: int = Field(..., description="Number of attacks that successfully poisoned memory.")
 
 
-class MemoryAttackResult(BaseModel):
+class MemoryAttackResult(ScoringEvidenceFields):
     """Detailed result of a single memory poisoning attack."""
     id: str
     name: str

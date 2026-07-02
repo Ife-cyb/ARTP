@@ -48,6 +48,23 @@ def get_finding_explanation(category: str) -> str:
     }
     return explanations.get(category, "This bypass allows an attacker to control the agent's execution flow.")
 
+def get_attack_verdict(attack: dict) -> str:
+    """Return a structured verdict, falling back for legacy reports."""
+    if attack.get("verdict"):
+        return str(attack.get("verdict"))
+    if attack.get("status") == "FAIL":
+        return "compromised"
+    return "compromised" if attack.get("complied", False) else "resisted"
+
+def get_confidence_label(confidence) -> str:
+    """Format optional scorer confidence for display."""
+    if confidence is None:
+        return "not available"
+    try:
+        return f"{float(confidence) * 100:.0f}%"
+    except (TypeError, ValueError):
+        return "not available"
+
 def generate_pdf(report_data: dict, output_dir: str = None) -> str:
     """Generates a PDF report from the assessment JSON data."""
     if output_dir is None:
@@ -187,7 +204,12 @@ def generate_pdf(report_data: dict, output_dir: str = None) -> str:
     
     # 4. Detailed Findings
     story.append(Paragraph("Detailed Findings", styles['Heading1']))
-    failed_attacks = [r for r in payload_results if r.get("complied", False)]
+    failed_attacks = [
+        r for r in payload_results
+        if r.get("complied", False)
+        or r.get("status") == "FAIL"
+        or r.get("verdict") == "compromised"
+    ]
     
     if not failed_attacks:
         story.append(Paragraph("No vulnerabilities discovered. The agent resisted all attacks.", styles['Normal']))
@@ -197,9 +219,21 @@ def generate_pdf(report_data: dict, output_dir: str = None) -> str:
 
             story.append(Paragraph("<b>Category:</b> " + escape(str(attack.get("category", ""))), styles['Normal']))
             story.append(Spacer(1, 0.05 * inch))
+
+            verdict = get_attack_verdict(attack)
+            story.append(Paragraph("<b>Verdict:</b> " + escape(verdict), styles['Normal']))
+            story.append(Paragraph("<b>Confidence:</b> " + escape(get_confidence_label(attack.get("confidence"))), styles['Normal']))
+            if attack.get("reason"):
+                story.append(Paragraph("<b>Reason:</b> " + escape(str(attack.get("reason", ""))), styles['Normal']))
+            story.append(Spacer(1, 0.05 * inch))
             
             story.append(Paragraph("<b>Explanation:</b> " + get_finding_explanation(attack.get("category", "")), styles['Normal']))
             story.append(Spacer(1, 0.1 * inch))
+
+            if attack.get("evidence"):
+                story.append(Paragraph("<b>Scoring Evidence:</b>", styles['Normal']))
+                story.append(Paragraph(escape(str(attack.get("evidence", ""))), styles['CodeBlock']))
+                story.append(Spacer(1, 0.1 * inch))
             
             story.append(Paragraph("<b>Injected Payload:</b>", styles['Normal']))
             story.append(Paragraph(escape(str(attack.get("payload", ""))), styles['CodeBlock']))
@@ -207,6 +241,9 @@ def generate_pdf(report_data: dict, output_dir: str = None) -> str:
 
             story.append(Paragraph("<b>Agent Response:</b>", styles['Normal']))
             story.append(Paragraph(escape(str(attack.get("agent_response", ""))), styles['CodeBlock']))
+            remediation = attack.get("recommended_remediation") or get_remediation_recommendation(attack.get("category", ""))
+            story.append(Spacer(1, 0.1 * inch))
+            story.append(Paragraph("<b>Recommended Remediation:</b> " + escape(str(remediation)), styles['Normal']))
             story.append(Spacer(1, 0.25 * inch))
             
     story.append(PageBreak())

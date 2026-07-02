@@ -1,6 +1,11 @@
+import logging
+
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from app.api.routes import router
+from app.core.config import settings
+
+logger = logging.getLogger("artp.main")
 
 app = FastAPI(
     title="Agent Red Team Platform (ARTP)",
@@ -10,6 +15,18 @@ app = FastAPI(
 
 # Include the assessment routes
 app.include_router(router)
+
+
+@app.on_event("startup")
+def warn_if_production_auth_is_missing():
+    """Make unsafe production auth configuration visible at startup."""
+    environment = (settings.environment or "production").strip().lower()
+    if environment != "development" and not settings.artp_api_key:
+        logger.critical(
+            "ARTP_API_KEY is not set while ENVIRONMENT=%s. Protected API "
+            "endpoints will reject requests until ARTP_API_KEY is configured.",
+            environment,
+        )
 
 
 @app.get("/")

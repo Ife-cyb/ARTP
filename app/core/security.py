@@ -37,18 +37,24 @@ def require_api_key(
 
     * If ``ARTP_API_KEY`` is set, the request must send a matching
       ``X-API-Key`` header or a ``401`` is raised.
-    * If ``ARTP_API_KEY`` is unset, the API is left open but a loud warning is
-      logged so that a misconfiguration in production is visible. Set
-      ``ARTP_API_KEY`` to lock the platform down.
+    * If ``ARTP_API_KEY`` is unset, only ``ENVIRONMENT=development`` leaves
+      the API open. Production mode rejects protected requests until a key is
+      configured.
     """
     expected = settings.artp_api_key
     if not expected:
+        environment = (settings.environment or "production").strip().lower()
+        if environment != "development":
+            raise HTTPException(
+                status_code=503,
+                detail="ARTP_API_KEY is required outside development mode.",
+            )
+
         global _warned_no_api_key
         if not _warned_no_api_key:
             logger.warning(
-                "ARTP_API_KEY is not set — API authentication is DISABLED. "
-                "Set ARTP_API_KEY to require an X-API-Key header on all data "
-                "and assessment endpoints."
+                "ARTP_API_KEY is not set and ENVIRONMENT=development — API "
+                "authentication is DISABLED for local development."
             )
             _warned_no_api_key = True
         return

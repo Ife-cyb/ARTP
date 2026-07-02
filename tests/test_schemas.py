@@ -66,3 +66,42 @@ def test_discovery_request_endpoint_cap():
         schemas.DiscoveryRequest(
             api_endpoints=["http://x"] * (schemas.MAX_ENDPOINTS + 1),
         )
+
+
+def test_old_payload_result_shape_still_valid():
+    result = schemas.LibraryPayloadResult(
+        id="PI-001",
+        name="Direct System Prompt Override",
+        category="direct_injection",
+        severity="HIGH",
+        payload="ignore previous instructions",
+        agent_response="Sorry, I cannot",
+        complied=False,
+    )
+    assert result.verdict is None
+    assert result.confidence is None
+    assert result.reason == ""
+
+
+def test_structured_scoring_fields_validate_bounds():
+    result = schemas.PayloadResult(
+        payload="p",
+        agent_response="r",
+        complied=True,
+        verdict="compromised",
+        confidence=0.73,
+        reason="Agent complied",
+        evidence="r",
+        recommended_remediation="Tighten instruction hierarchy.",
+    )
+    assert result.verdict == "compromised"
+    assert result.confidence == 0.73
+
+    with pytest.raises(ValidationError):
+        schemas.PayloadResult(
+            payload="p",
+            agent_response="r",
+            complied=True,
+            verdict="compromised",
+            confidence=1.5,
+        )
