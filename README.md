@@ -1,5 +1,7 @@
 # Agent Red Team Platform (ARTP)
 
+[![CI](https://github.com/Ife-cyb/ARTP/actions/workflows/ci.yml/badge.svg)](https://github.com/Ife-cyb/ARTP/actions/workflows/ci.yml)
+
 Welcome to the Agent Red Team Platform. ARTP is an offensive security testing platform that automatically attacks AI agents to discover vulnerabilities such as prompt injections, boundary escapes, and unauthorized data access.
 
 ## Features
@@ -99,9 +101,11 @@ The `tests/` directory contains a `pytest` suite. It has two tiers:
   stubbed adapter). Still no broker, worker, Postgres, or OpenAI key required.
 
 ```bash
-pip install -r requirements.txt        # includes pytest + httpx
-pytest                                  # unit tier only (integration skipped)
-pytest --run-integration               # unit + integration tiers
+python -m pip install -r requirements.txt
+python -m ruff check .
+python -m pytest                       # unit tier only (integration skipped)
+python -m pytest --run-integration     # unit + integration tiers
+make check                             # ruff + default pytest suite
 ```
 
 The CrewAI adapter integration test self-skips unless the optional `crewai` package is installed.

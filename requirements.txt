@@ -24,6 +24,7 @@ redis==6.4.0
 # --- Test dependencies (install for the pytest suite) ---
 pytest>=8.0
 httpx>=0.27
+ruff>=0.15,<1.0
 
 # Optional: CrewAI framework adapter
 # Uncomment the line below to enable CrewAI agent testing:
