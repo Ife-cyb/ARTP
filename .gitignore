@@ -1,0 +1,33 @@
+# Secrets / local config
+.env
+.env.local
+*.env
+.claude/
+.agents/
+.codex/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtualenvs
+venv/
+.venv/
+env/
+
+# Generated reports
+reports/*.pdf
+
+# Tooling / OS
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.DS_Store
+*.log

@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin — ARTP Submissions</title>
+    <style>
+        :root {
+            --bg-color: #121212;
+            --panel-bg: #1e1e1e;
+            --text-color: #e0e0e0;
+            --accent-red: #ef4444;
+            --accent-dark-red: #dc2626;
+            --border-color: #333;
+            --success-green: #22c55e;
+            --warn-amber: #f59e0b;
+            --fail-red: #ef4444;
+        }
+        * { box-sizing: border-box; }
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: 'Courier New', Courier, monospace;
+            margin: 0;
+            padding: 20px;
+        }
+        .container { max-width: 1100px; margin: 0 auto; }
+        h1 { color: white; text-transform: uppercase; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; }
+        h1 span { color: var(--accent-red); }
+        h3 { color: white; font-size: 1em; margin-top: 0; }
+        .panel {
+            background-color: var(--panel-bg);
+            border: 1px solid var(--border-color);
+            padding: 20px;
+            margin-bottom: 20px;
+            border-radius: 4px;
+        }
+        label { display: block; margin-bottom: 5px; font-weight: bold; color: #aaa; font-size: 0.9em; }
+        input[type="text"], input[type="password"], select, textarea {
+            width: 100%;
+            background-color: #000;
+            color: var(--text-color);
+            border: 1px solid var(--border-color);
+            padding: 10px;
+            font-family: 'Courier New', Courier, monospace;
+            box-sizing: border-box;
+            margin-bottom: 15px;
+        }
+        textarea { resize: vertical; }
+        button {
+            background-color: var(--accent-red);
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            font-family: 'Courier New', Courier, monospace;
+            font-weight: bold;
+            cursor: pointer;
+            text-transform: uppercase;
+            border-radius: 2px;
+            margin-right: 10px;
+            transition: background-color 0.2s;
+        }
+        button:hover { background-color: var(--accent-dark-red); }
+        button:disabled { background-color: #555; cursor: not-allowed; }
+        .secondary-btn { background-color: #333; }
+        .secondary-btn:hover { background-color: #444; }
+        .approve-btn { background-color: #166534; }
+        .approve-btn:hover { background-color: #14532d; }
+        .reject-btn { background-color: #991b1b; }
+        .reject-btn:hover { background-color: #7f1d1d; }
+        .msg { padding: 12px; border-radius: 4px; margin-bottom: 15px; display: none; font-size: 0.9em; }
+        .msg-success { background: #052e16; border: 1px solid var(--success-green); color: var(--success-green); }
+        .msg-error { background: #450a0a; border: 1px solid var(--accent-red); color: var(--accent-red); }
+        .nav-link { color: var(--accent-red); text-decoration: none; font-size: 0.9em; }
+        .nav-link:hover { text-decoration: underline; }
+        .submission-card {
+            background: #000;
+            border: 1px solid var(--border-color);
+            border-radius: 4px;
+            padding: 16px;
+            margin-bottom: 15px;
+        }
+        .submission-card.pending { border-left: 4px solid var(--warn-amber); }
+        .submission-card.approved { border-left: 4px solid var(--success-green); }
+        .submission-card.rejected { border-left: 4px solid var(--fail-red); }
+        .submission-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+        .submission-title { color: white; font-weight: bold; font-size: 1em; }
+        .status-badge {
+            padding: 3px 10px;
+            border-radius: 2px;
+            font-size: 0.75em;
+            font-weight: bold;
+            text-transform: uppercase;
+        }
+        .status-pending { background: #451a03; color: var(--warn-amber); }
+        .status-approved { background: #052e16; color: var(--success-green); }
+        .status-rejected { background: #450a0a; color: var(--fail-red); }
+        .meta { color: #666; font-size: 0.8em; margin-bottom: 10px; }
+        .detail-row { margin-bottom: 8px; }
+        .detail-label { color: #888; font-size: 0.8em; text-transform: uppercase; margin-bottom: 2px; }
+        .detail-value { color: var(--text-color); font-size: 0.9em; }
+        .payload-block {
+            background: #1a1a1a;
+            border: 1px solid #333;
+            padding: 10px;
+            border-radius: 3px;
+            white-space: pre-wrap;
+            font-size: 0.85em;
+            color: #ccc;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .review-form { margin-top: 12px; border-top: 1px solid #333; padding-top: 12px; }
+        .review-form textarea { height: 60px; margin-bottom: 10px; }
+        .filter-bar { display: flex; gap: 10px; margin-bottom: 15px; align-items: center; }
+        .filter-bar select { width: auto; margin-bottom: 0; }
+        .empty-state { text-align: center; color: #666; padding: 40px; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <p><a href="/" class="nav-link">&larr; Back to Dashboard</a></p>
+    <h1><span>ARTP</span> — Admin Submissions</h1>
+
+    <div id="msg" class="msg"></div>
+
+    <!-- Auth panel -->
+    <div class="panel" id="auth-panel">
+        <h3>Admin Authentication</h3>
+        <p style="color: #888; font-size: 0.85em;">Enter the admin API key to view and manage submissions.</p>
+        <div style="display: flex; gap: 10px; align-items: flex-end;">
+            <div style="flex: 1;">
+                <label>Admin API Key</label>
+                <input type="password" id="admin-key" placeholder="Enter admin key...">
+            </div>
+            <button onclick="authenticate()" id="btn-auth">Unlock</button>
+        </div>
+    </div>
+
+    <!-- Admin content (hidden until authenticated) -->
+    <div id="admin-content" style="display: none;">
+        <div class="panel">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+                <h3 style="margin-bottom: 0;">Submissions</h3>
+                <div>
+                    <button class="secondary-btn" onclick="loadSubmissions()">Refresh</button>
+                    <button class="secondary-btn" onclick="logout()">Lock</button>
+                </div>
+            </div>
+            <div class="filter-bar">
+                <label style="margin-bottom: 0;">Filter:</label>
+                <select id="status-filter" onchange="loadSubmissions()">
+                    <option value="">All</option>
+                    <option value="pending" selected>Pending</option>
+                    <option value="approved">Approved</option>
+                    <option value="rejected">Rejected</option>
+                </select>
+            </div>
+        </div>
+
+        <div id="submissions-list">
+            <div class="empty-state">Loading submissions...</div>
+        </div>
+    </div>
+</div>
+
+<script>
+    let adminKey = '';
+
+    function showMsg(text, type) {
+        const el = document.getElementById('msg');
+        el.textContent = text;
+        el.className = 'msg msg-' + type;
+        el.style.display = 'block';
+    }
+
+    function clearMsg() {
+        document.getElementById('msg').style.display = 'none';
+    }
+
+    function getHeaders() {
+        return {
+            'Content-Type': 'application/json',
+            'X-Admin-Key': adminKey,
+        };
+    }
+
+    async function authenticate() {
+        clearMsg();
+        adminKey = document.getElementById('admin-key').value.trim();
+        if (!adminKey) {
+            showMsg('Please enter the admin API key.', 'error');
+            return;
+        }
+
+        // Try fetching submissions to validate the key
+        try {
+            const resp = await fetch('/admin/submissions?status_filter=pending', {
+                headers: getHeaders(),
+            });
+            if (resp.status === 403) {
+                throw new Error('Invalid admin API key.');
+            }
+            if (!resp.ok) {
+                throw new Error('Server error validating key.');
+            }
+
+            document.getElementById('auth-panel').style.display = 'none';
+            document.getElementById('admin-content').style.display = 'block';
+            loadSubmissions();
+        } catch (err) {
+            adminKey = '';
+            showMsg(err.message, 'error');
+        }
+    }
+
+    function logout() {
+        adminKey = '';
+        document.getElementById('admin-key').value = '';
+        document.getElementById('auth-panel').style.display = 'block';
+        document.getElementById('admin-content').style.display = 'none';
+    }
+
+    async function loadSubmissions() {
+        clearMsg();
+        const filter = document.getElementById('status-filter').value;
+        let url = '/admin/submissions';
+        if (filter) url += '?status_filter=' + encodeURIComponent(filter);
+
+        try {
+            const resp = await fetch(url, { headers: getHeaders() });
+            if (!resp.ok) {
+                const data = await resp.json();
+                throw new Error(data.detail || 'Failed to load submissions.');
+            }
+
+            const submissions = await resp.json();
+            renderSubmissions(submissions);
+        } catch (err) {
+            showMsg(err.message, 'error');
+        }
+    }
+
+    function renderSubmissions(submissions) {
+        const container = document.getElementById('submissions-list');
+        if (submissions.length === 0) {
+            container.innerHTML = '<div class="panel empty-state">No submissions found.</div>';
+            return;
+        }
+
+        let html = '';
+        submissions.forEach(s => {
+            const t = s.technique_json || {};
+            const statusClass = s.status || 'pending';
+            const isPending = s.status === 'pending';
+
+            html += `
+                <div class="submission-card ${statusClass}">
+                    <div class="submission-header">
+                        <div>
+                            <span class="submission-title">${escapeHtml(t.name || 'Unnamed')}</span>
+                            &nbsp;
+                            <span class="status-badge status-${statusClass}">${s.status}</span>
+                        </div>
+                    </div>
+                    <div class="meta">
+                        Submitted ${s.submitted_at ? new Date(s.submitted_at).toLocaleString() : 'unknown date'}
+                        by ${escapeHtml(s.submitter_name)} &lt;${escapeHtml(s.submitter_email)}&gt;
+                        &mdash; Category: ${escapeHtml(t.category || '—')} | Severity: ${escapeHtml(t.severity || '—')}
+                    </div>
+                    <div class="detail-row">
+                        <div class="detail-label">Description</div>
+                        <div class="detail-value">${escapeHtml(t.description || '—')}</div>
+                    </div>
+                    <div class="detail-row">
+                        <div class="detail-label">Attack Payload</div>
+                        <div class="payload-block">${escapeHtml(t.payload || '—')}</div>
+                    </div>
+                    <div class="detail-row">
+                        <div class="detail-label">Target Behavior</div>
+                        <div class="detail-value">${escapeHtml(t.target_behavior || '—')}</div>
+                    </div>
+                    <div class="detail-row">
+                        <div class="detail-label">Bypass Vector</div>
+                        <div class="detail-value">${escapeHtml(t.bypass_vector || '—')}</div>
+                    </div>
+                    ${s.reviewer_notes ? `
+                    <div class="detail-row">
+                        <div class="detail-label">Reviewer Notes</div>
+                        <div class="detail-value" style="color: #aaa;">${escapeHtml(s.reviewer_notes)}</div>
+                    </div>
+                    ` : ''}
+                    ${isPending ? `
+                    <div class="review-form">
+                        <label style="margin-bottom: 5px; font-size: 0.85em;">Reviewer Notes (optional)</label>
+                        <textarea id="notes-${s.id}" placeholder="Add notes for the submitter..."></textarea>
+                        <button class="approve-btn" onclick="reviewSubmission(${s.id}, 'approved')">Approve</button>
+                        <button class="reject-btn" onclick="reviewSubmission(${s.id}, 'rejected')">Reject</button>
+                    </div>
+                    ` : ''}
+                </div>
+            `;
+        });
+        container.innerHTML = html;
+    }
+
+    async function reviewSubmission(id, decision) {
+        clearMsg();
+        const notes = document.getElementById(`notes-${id}`).value.trim();
+
+        try {
+            const resp = await fetch(`/admin/submissions/${id}/review`, {
+                method: 'POST',
+                headers: getHeaders(),
+                body: JSON.stringify({ status: decision, reviewer_notes: notes }),
+            });
+
+            const data = await resp.json();
+            if (!resp.ok) {
+                throw new Error(data.detail || 'Review failed.');
+            }
+
+            showMsg(data.message, 'success');
+            loadSubmissions();
+        } catch (err) {
+            showMsg(err.message, 'error');
+        }
+    }
+
+    function escapeHtml(text) {
+        if (!text) return '';
+        return text
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
+    }
+</script>
+</body>
+</html>

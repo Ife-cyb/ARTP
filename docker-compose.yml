@@ -1,0 +1,61 @@
+services:
+  artp-api:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    depends_on:
+      artp-db:
+        condition: service_healthy
+      artp-redis:
+        condition: service_healthy
+    volumes:
+      - .:/app
+
+  artp-db:
+    image: postgres:15-alpine
+    environment:
+      # Override these via the host environment in production; the defaults
+      # are for local development only.
+      POSTGRES_USER: ${POSTGRES_USER:-user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+      POSTGRES_DB: ${POSTGRES_DB:-artp}
+    # No host port mapping: the DB is only reachable on the internal compose
+    # network. Add a "ports" mapping locally only if you need host access.
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-user} -d ${POSTGRES_DB:-artp}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  artp-redis:
+    image: redis:7-alpine
+    # No host port mapping: Redis (the Celery broker) stays on the internal
+    # network only. Exposing it to the host without a password is unsafe.
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  celery-worker:
+    build: .
+    command: celery -A app.celery_app worker --loglevel=info --concurrency=2
+    env_file:
+      - .env
+    depends_on:
+      artp-db:
+        condition: service_healthy
+      artp-redis:
+        condition: service_healthy
+    volumes:
+      - .:/app
+
+volumes:
+  postgres_data:
+  redis_data:
