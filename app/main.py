@@ -27,6 +27,12 @@ def warn_if_production_auth_is_missing():
             "endpoints will reject requests until ARTP_API_KEY is configured.",
             environment,
         )
+    if environment != "development" and getattr(settings, "demo_mode", False):
+        logger.warning(
+            "DEMO_MODE is enabled while ENVIRONMENT=%s. Demo endpoints remain "
+            "API-key protected and should be disabled outside explicit demo runs.",
+            environment,
+        )
 
 
 @app.get("/")

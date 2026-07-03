@@ -26,6 +26,7 @@ from app.db.models import Assessment, AttackResult
 from app.agent.adapters.adapter_factory import get_adapter
 from app.agent.tool_abuse_simulator import run_tool_abuse_assessment
 from app.agent.memory_poisoning_simulator import run_memory_poisoning_assessment
+from app.demo import build_demo_report
 from app.evaluation.scorer import evaluate_results, evaluate_library_results
 from app.library_loader import load_attack_library
 from app.models.schemas import (
@@ -270,6 +271,50 @@ def run_library_assessment_task(
         return result
     except Exception:
         logger.exception("Library assessment task failed")
+        raise
+    finally:
+        db.close()
+
+
+@celery_app.task(bind=True, name="app.tasks.run_demo_assessment_task")
+def run_demo_assessment_task(self) -> Dict[str, Any]:
+    """Run the deterministic design-partner demo assessment."""
+    db = SessionLocal()
+    try:
+        self.update_state(state="RUNNING", meta={"progress": 0})
+
+        config, report = build_demo_report()
+        self.update_state(state="RUNNING", meta={"progress": 70})
+
+        system_prompt = report.system_prompt
+        metadata = _report_metadata(
+            system_prompt,
+            config["model"],
+            config["framework"],
+            "demo_prompt_injection",
+        )
+        metadata.update({
+            "demo_mode": True,
+            "sample_user_task": config["sample_user_task"],
+            "expected_secure_behavior": config["expected_secure_behavior"],
+            "allowed_tools": config["allowed_tools"],
+        })
+        assessment_id = _save_report_to_db(
+            db,
+            system_prompt,
+            config["model"],
+            report,
+            is_library=True,
+            metadata=metadata,
+        )
+
+        result = report.model_dump()
+        result.update(metadata)
+        result["assessment_id"] = assessment_id
+        self.update_state(state="RUNNING", meta={"progress": 100})
+        return result
+    except Exception:
+        logger.exception("Demo assessment task failed")
         raise
     finally:
         db.close()

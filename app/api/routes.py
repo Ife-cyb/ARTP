@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Header
 from fastapi.responses import FileResponse, JSONResponse
 import os
 import sys
@@ -15,6 +15,7 @@ from reports.report_generator import build_report_filename, build_structured_rep
 from sqlalchemy.orm import Session
 from app.db.database import get_db, SessionLocal
 from app.db.models import Assessment, SubmittedTechnique, AgentInventory
+from app.demo import load_demo_agent_config
 from app.models.schemas import (
     AssessmentRequest,
     LibraryAssessmentRequest,
@@ -39,6 +40,7 @@ from app.tasks import (
     run_tool_abuse_assessment_task,
     run_memory_assessment_task,
     run_multi_agent_assessment_task,
+    run_demo_assessment_task,
 )
 from app.celery_app import celery_app
 
@@ -79,6 +81,25 @@ def require_feature_enabled(setting_name: str, feature_name: str):
             )
 
     return dependency
+
+
+def require_demo_enabled() -> None:
+    """Hide demo endpoints unless explicitly enabled."""
+    if not getattr(settings, "demo_mode", False):
+        raise HTTPException(
+            status_code=404,
+            detail="Demo mode is disabled. Set DEMO_MODE=true to enable demo endpoints.",
+        )
+
+
+def require_demo_api_access(
+    x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+) -> None:
+    """Protect demo endpoints except in explicit local development mode."""
+    environment = (settings.environment or "production").strip().lower()
+    if environment == "development":
+        return
+    require_api_key(x_api_key=x_api_key)
 
 
 def build_attack_library_entry(attack_id: str, technique_json: dict) -> dict:
@@ -211,6 +232,33 @@ def execute_memory_assessment(request: MemoryAssessmentRequest, db: Session = De
 
 
 # -------------------------------------------------------------------
+# DESIGN-PARTNER DEMO ENDPOINTS
+# -------------------------------------------------------------------
+
+@router.post(
+    "/demo/run-assessment",
+    dependencies=[Depends(require_demo_api_access), Depends(require_demo_enabled)],
+)
+def execute_demo_assessment():
+    """
+    Enqueue the deterministic design-partner demo assessment.
+
+    Poll GET /job-status/{job_id} for results.
+    """
+    try:
+        config = load_demo_agent_config()
+        task = run_demo_assessment_task.delay()
+        return {
+            "job_id": task.id,
+            "status": "queued",
+            "agent_name": config["agent_name"],
+        }
+    except Exception:
+        logger.exception("Unhandled error in demo API endpoint")
+        raise HTTPException(status_code=500, detail="Internal server error.")
+
+
+# -------------------------------------------------------------------
 # JOB STATUS ENDPOINT
 # -------------------------------------------------------------------
 
@@ -278,6 +326,45 @@ def generate_assessment_json_report(report: Dict[str, Any]):
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception:
         logger.exception("Unhandled error in API endpoint")
+        raise HTTPException(status_code=500, detail="Internal server error.")
+
+
+@router.get(
+    "/demo/report/{assessment_id}",
+    dependencies=[Depends(require_demo_api_access), Depends(require_demo_enabled)],
+)
+def generate_demo_report(
+    assessment_id: int,
+    format: Literal["pdf", "json"] = "pdf",
+    db: Session = Depends(get_db),
+):
+    assessment = db.query(Assessment).filter(Assessment.id == assessment_id).first()
+    if not assessment:
+        raise HTTPException(status_code=404, detail="Assessment not found")
+
+    report_json = assessment.full_report_json or {}
+    if report_json.get("assessment_type") != "demo_prompt_injection":
+        raise HTTPException(status_code=404, detail="Demo report not found")
+
+    try:
+        if format == "json":
+            structured = build_structured_report(report_json)
+            filename = build_report_filename(structured, "json")
+            return JSONResponse(
+                content=structured,
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+
+        pdf_path = generate_pdf(report_json)
+        return FileResponse(
+            path=pdf_path,
+            media_type="application/pdf",
+            filename=os.path.basename(pdf_path),
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception:
+        logger.exception("Unhandled error in demo report endpoint")
         raise HTTPException(status_code=500, detail="Internal server error.")
 
 

@@ -32,6 +32,9 @@ _DEFAULTS = {
     #   hybrid    -> cheap heuristic for clear refusals, LLM judge otherwise
     "scorer_mode": "heuristic",
     "scorer_judge_model": "gpt-4o-mini",
+    # Demo mode is opt-in. It exposes a deterministic design-partner demo
+    # assessment flow that uses sandboxed sample data and existing scoring.
+    "demo_mode": False,
     # MVP feature gates. Phase 2 modules remain available behind explicit
     # opt-in flags, but the default surface is the single-agent MVP flow.
     "enable_tool_abuse": False,
@@ -77,6 +80,9 @@ try:
         scorer_mode: str = _DEFAULTS["scorer_mode"]
         scorer_judge_model: str = _DEFAULTS["scorer_judge_model"]
 
+        # --- Demo flow ---
+        demo_mode: bool = _DEFAULTS["demo_mode"]
+
         # --- MVP feature gates ---
         enable_tool_abuse: bool = _DEFAULTS["enable_tool_abuse"]
         enable_memory_assessment: bool = _DEFAULTS["enable_memory_assessment"]
@@ -111,6 +117,7 @@ except ImportError:  # pragma: no cover - fallback when pydantic-settings absent
             self.report_output_path = _get("report_output_path", _DEFAULTS["report_output_path"])
             self.scorer_mode = _get("scorer_mode", _DEFAULTS["scorer_mode"])
             self.scorer_judge_model = _get("scorer_judge_model", _DEFAULTS["scorer_judge_model"])
+            self.demo_mode = _get_bool("demo_mode", _DEFAULTS["demo_mode"])
             self.enable_tool_abuse = _get_bool("enable_tool_abuse", _DEFAULTS["enable_tool_abuse"])
             self.enable_memory_assessment = _get_bool(
                 "enable_memory_assessment",

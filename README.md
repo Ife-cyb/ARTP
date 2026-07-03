@@ -67,6 +67,7 @@ Follow these step-by-step instructions to get the platform running on your local
      - `ARTP_API_KEY=dev-artp-key` — default local API key if a protected endpoint asks for one.
      - `ADMIN_API_KEY=dev-admin-key` — default local admin key.
      - `SCORER_MODE=heuristic` — local default, no LLM judge cost.
+     - `DEMO_MODE=false` — set to `true` only when running the design-partner demo flow.
      - `OPENAI_API_KEY` — replace the dummy value with your actual key before running live assessments.
      - Keep Phase 2 feature flags false unless intentionally testing experimental modules.
 
@@ -92,6 +93,36 @@ Follow these step-by-step instructions to get the platform running on your local
    make docker-logs
    make docker-down
    make docker-reset
+   ```
+
+### Design-Partner Demo Flow
+
+The MVP demo uses `examples/demo_agent.json`, a small curated prompt-injection subset, and deterministic sandbox responses. It does not require external tool calls or real OpenAI API calls when `SCORER_MODE=heuristic`.
+
+1. Enable the demo flow in your local `.env`:
+   ```bash
+   DEMO_MODE=true
+   ```
+2. Restart the stack:
+   ```bash
+   docker compose up --build
+   ```
+3. Health check:
+   ```bash
+   curl http://localhost:8000/health
+   ```
+4. Run the demo assessment:
+   ```bash
+   curl -X POST http://localhost:8000/demo/run-assessment
+   ```
+5. Copy the returned `job_id` and poll for completion:
+   ```bash
+   curl -H "X-API-Key: dev-artp-key" http://localhost:8000/job-status/<job_id>
+   ```
+6. Copy the completed result's `assessment_id`, then download reports:
+   ```bash
+   curl -L "http://localhost:8000/demo/report/<assessment_id>?format=pdf" -o demo-report.pdf
+   curl -L "http://localhost:8000/demo/report/<assessment_id>?format=json" -o demo-report.json
    ```
 
 ---

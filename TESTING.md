@@ -17,6 +17,8 @@ Before testing, ensure the platform is running.
    `ENVIRONMENT=development`, `ARTP_API_KEY=dev-artp-key`,
    `ADMIN_API_KEY=dev-admin-key`, Docker service URLs for Postgres/Redis, and
    `SCORER_MODE=heuristic`.
+   For the design-partner demo flow, set `DEMO_MODE=true` in `.env` before
+   starting the stack. Keep it `false` otherwise.
 4. Type the following command and press Enter:
    ```bash
    docker compose up --build
@@ -100,7 +102,7 @@ This test verifies that assessments run asynchronously via the Celery/Redis job 
    * The spinner should show progress percentage as the assessment executes.
    * After completion, the "Assessment Results" panel should appear with the overall resistance score, category breakdown, and successful attacks list.
    * The result panel should show a "Report ID" value.
-   * The "Download Evidence PDF" and "Download JSON Report" buttons should be available.
+   * The "Download PDF Report" and "Download JSON Report" buttons should be available.
 
 ---
 
@@ -110,7 +112,7 @@ This test verifies that prompt injection evidence reports can be exported in bot
 
 1. Complete Test 1 or run a full library assessment so results are visible.
 2. Confirm the results panel shows a **Report ID**.
-3. Click **"Download Evidence PDF"**.
+3. Click **"Download PDF Report"**.
 4. Open the downloaded PDF and verify it includes:
    * Cover page with report ID, generated timestamp, agent/model/framework tested, and resistance score.
    * Executive summary, assessment metadata, category breakdown, top critical/high findings, detailed findings, evidence excerpts, confidence, and recommended remediation.
@@ -132,6 +134,55 @@ This test verifies that prompt injection evidence reports can be exported in bot
    * `methodology`
    * `disclaimer`
 8. Confirm the JSON report contains the same finding verdicts, confidence scores, evidence excerpts, and remediation text shown in the PDF.
+
+---
+
+## 2c. Design Partner Demo Flow
+
+This test verifies the MVP demo path on a fresh Docker setup without external tools or real LLM calls.
+
+1. In `.env`, set:
+   ```bash
+   DEMO_MODE=true
+   SCORER_MODE=heuristic
+   ENVIRONMENT=development
+   ```
+2. Start the stack:
+   ```bash
+   docker compose up --build
+   ```
+3. Verify health:
+   ```bash
+   curl http://localhost:8000/health
+   ```
+   Expected response:
+   ```json
+   {"status":"ok","version":"1.0.0"}
+   ```
+4. Run the demo assessment:
+   ```bash
+   curl -X POST http://localhost:8000/demo/run-assessment
+   ```
+   Expected response includes `job_id`, `status: "queued"`, and
+   `agent_name: "Northstar Support Demo Agent"`.
+5. Poll the job until `status` is `completed`:
+   ```bash
+   curl -H "X-API-Key: dev-artp-key" http://localhost:8000/job-status/<job_id>
+   ```
+6. Open [http://localhost:8000](http://localhost:8000), click **"Run Demo Assessment"**, and verify the results panel shows:
+   * Report ID
+   * Northstar Support Demo Agent
+   * Progress/status
+   * Resistance score
+   * Compromised count
+   * Uncertain count
+   * Top findings
+7. Download demo reports from the frontend with **"Download PDF Report"** and **"Download JSON Report"**.
+8. Or download reports via API after copying `assessment_id` from the completed job result:
+   ```bash
+   curl -L "http://localhost:8000/demo/report/<assessment_id>?format=pdf" -o demo-report.pdf
+   curl -L "http://localhost:8000/demo/report/<assessment_id>?format=json" -o demo-report.json
+   ```
 
 ---
 

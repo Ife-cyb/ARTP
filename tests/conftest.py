@@ -150,6 +150,9 @@ class _RouteTestClient:
         def require_api():
             require_api_key(x_api_key=headers.get("X-API-Key"))
 
+        def require_demo_api():
+            routes.require_demo_api_access(x_api_key=headers.get("X-API-Key"))
+
         def require_admin():
             verify_admin_key(x_admin_key=headers.get("X-Admin-Key"))
 
@@ -188,6 +191,20 @@ class _RouteTestClient:
         if method == "POST" and path == "/generate-json-report":
             require_api()
             return routes.generate_assessment_json_report(report=payload)
+
+        if method == "POST" and path == "/demo/run-assessment":
+            require_demo_api()
+            routes.require_demo_enabled()
+            return routes.execute_demo_assessment()
+
+        if method == "GET" and path.startswith("/demo/report/"):
+            require_demo_api()
+            routes.require_demo_enabled()
+            return routes.generate_demo_report(
+                assessment_id=int(path.rsplit("/", 1)[1]),
+                format=query.get("format", ["pdf"])[0],
+                db=self.db_session,
+            )
 
         if method == "POST" and path == "/run-tool-abuse-assessment":
             require_api()
@@ -247,6 +264,7 @@ def client(db_session, monkeypatch):
         "run_tool_abuse_assessment_task",
         "run_memory_assessment_task",
         "run_multi_agent_assessment_task",
+        "run_demo_assessment_task",
     ):
         monkeypatch.setattr(routes, task_name, _StubTask())
 
