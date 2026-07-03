@@ -53,7 +53,7 @@ Welcome to the Agent Red Team Platform. ARTP is an offensive security testing pl
 
 Follow these step-by-step instructions to get the platform running on your local machine using Docker:
 
-1. **Install Docker Desktop:** Ensure you have Docker and Docker Compose installed and running on your machine.
+1. **Install Docker Desktop:** Ensure you have Docker and the Docker Compose plugin installed and running on your machine.
 2. **Clone the repo:** Clone this repository to your local machine and navigate into the root `ARTP` directory.
 3. **Configure Environment Variables:**
    * Copy the example configuration file:
@@ -61,31 +61,38 @@ Follow these step-by-step instructions to get the platform running on your local
      cp .env.example .env
      ```
    * Open the new `.env` file in your text editor and fill in:
-     - `OPENAI_API_KEY` — your actual OpenAI API key
-     - `ADMIN_API_KEY` — a secret key for admin access (generate a random string, e.g. `openssl rand -hex 32`)
-     - `ARTP_API_KEY` — a secret key required (as the `X-API-Key` header) on all data and
-       assessment endpoints outside `ENVIRONMENT=development`. The dashboard prompts for this
-       key and stores it in the browser.
-     - Optionally set `REDIS_URL` if running Redis on a non-default host (default: `redis://artp-redis:6379/0`)
-     - Optionally set `SCORER_MODE` — how a successful attack is judged: `heuristic` (default,
-       refusal-keyword matching, no LLM cost), `llm` (an LLM judge decides; uses OpenAI quota), or
-       `hybrid` (cheap heuristic for clear refusals, LLM judge otherwise). `SCORER_JUDGE_MODEL`
-       (default `gpt-4o-mini`) selects the judge model.
+     - `ENVIRONMENT=development` — Docker-safe default for local development.
+     - `DATABASE_URL=postgresql://user:password@artp-db:5432/artp` — Docker service hostname.
+     - `REDIS_URL=redis://artp-redis:6379/0` — Docker service hostname.
+     - `ARTP_API_KEY=dev-artp-key` — default local API key if a protected endpoint asks for one.
+     - `ADMIN_API_KEY=dev-admin-key` — default local admin key.
+     - `SCORER_MODE=heuristic` — local default, no LLM judge cost.
+     - `OPENAI_API_KEY` — replace the dummy value with your actual key before running live assessments.
+     - Keep Phase 2 feature flags false unless intentionally testing experimental modules.
 
    All configuration is centralised in `app/core/config.py` (a typed `pydantic-settings` object,
    `settings`); the codebase reads from there instead of calling `os.getenv` directly.
    * **Security note:** `.env` is git-ignored. Never commit real secrets. If a key was ever committed,
      rotate it.
 4. **Start the Platform:**
-   * Run the following command to build the containers and spin up all services (API, database, Redis, Celery worker):
+   * Run the following command to build the containers, run migrations, and spin up all services:
      ```bash
-     docker-compose up --build
+     docker compose up --build
      ```
-   * *Note: The API will wait for the PostgreSQL database and Redis to be healthy before starting.*
+   * `artp-migrate` runs `alembic upgrade head` after PostgreSQL is healthy. The API and Celery worker wait for migrations to complete before starting.
 5. **Open the Dashboard:**
    * Once the console shows the server is running, open your web browser and go to:
    [http://localhost:8000](http://localhost:8000)
    * You can also verify the API is running by checking the health endpoint at: [http://localhost:8000/health](http://localhost:8000/health)
+6. **Useful Docker Commands:**
+   ```bash
+   docker compose ps
+   curl http://localhost:8000/health
+   curl -H "X-API-Key: dev-artp-key" http://localhost:8000/assessments
+   make docker-logs
+   make docker-down
+   make docker-reset
+   ```
 
 ---
 

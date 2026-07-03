@@ -9,17 +9,74 @@ Welcome to the manual testing guide for the Agent Red Team Platform (ARTP). This
 Before testing, ensure the platform is running.
 1. Open your terminal and navigate to the `ARTP` directory.
 2. Ensure Docker Desktop is running on your machine.
-3. Type the following command and press Enter:
+3. If this is a fresh checkout, create your local environment file:
    ```bash
-   docker-compose up -d --build
+   cp .env.example .env
    ```
-4. Wait for all containers to spin up (API, database, Redis, and Celery worker). Check with:
+   The default `.env.example` values are Docker-safe for local development:
+   `ENVIRONMENT=development`, `ARTP_API_KEY=dev-artp-key`,
+   `ADMIN_API_KEY=dev-admin-key`, Docker service URLs for Postgres/Redis, and
+   `SCORER_MODE=heuristic`.
+4. Type the following command and press Enter:
    ```bash
-   docker-compose ps
+   docker compose up --build
    ```
-   All four services should show as "running" / "healthy".
-5. Open your web browser and go to: **[http://localhost:8000](http://localhost:8000)**.
-6. You should see the dark-themed "ARTP Dashboard".
+   This builds the image, waits for Postgres and Redis, runs Alembic migrations, and starts the API and Celery worker.
+5. In another terminal, check service status:
+   ```bash
+   docker compose ps
+   ```
+   `artp-db`, `artp-redis`, `artp-api`, and `celery-worker` should be running. The one-shot `artp-migrate` service should have completed successfully.
+6. Verify the API health endpoint:
+   ```bash
+   curl http://localhost:8000/health
+   ```
+   Expected response:
+   ```json
+   {"status":"ok","version":"1.0.0"}
+   ```
+7. Verify a simple authenticated API request:
+   ```bash
+   curl -H "X-API-Key: dev-artp-key" http://localhost:8000/assessments
+   ```
+   Expected response on a fresh database:
+   ```json
+   []
+   ```
+8. Open your web browser and go to: **[http://localhost:8000](http://localhost:8000)**.
+9. You should see the dark-themed "ARTP Dashboard".
+
+Useful Docker cleanup commands:
+```bash
+docker compose down
+docker compose down -v
+make docker-reset
+```
+
+Note: MVP mode keeps Phase 2 modules disabled by default. Memory, tool-abuse, multi-agent, discovery, and compliance tests require their corresponding feature flags to be enabled intentionally.
+
+### Docker Troubleshooting: Permission Denied Under `/app`
+
+If `artp-api` or `celery-worker` exits with errors such as:
+
+```text
+PermissionError: [Errno 13] Permission denied: '/app/app/celery_app.py'
+PermissionError: [Errno 13] Permission denied: '/app/agent/__init__.py'
+```
+
+rebuild with the current Compose file:
+
+```bash
+docker compose down -v
+docker compose build --no-cache
+docker compose up
+```
+
+ARTP intentionally does not bind-mount the full host repository into `/app`.
+The API and Celery worker run from files copied into the image, with readable
+application permissions and a named `reports_data` volume mounted at
+`/app/reports`. This avoids host UID/GID permission mismatches when containers
+run as the non-root `appuser`.
 
 ---
 
